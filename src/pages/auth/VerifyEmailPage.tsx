@@ -8,6 +8,7 @@ import {
   resendVerificationEmail,
   translateFirebaseAuthError,
 } from '../../services/auth/authService';
+import { clearPendingAuthRedirect, getRestorableRoute } from '../../utils/routePersistence';
 import { AuthShell } from './AuthShell';
 
 export function VerifyEmailPage() {
@@ -40,7 +41,9 @@ export function VerifyEmailPage() {
       const verified = await refreshAuthUser();
       if (verified) {
         if (profile?.accountStatus === 'active') {
-          navigate(getDefaultRouteForRole(profile.role), { replace: true });
+          const target = getRestorableRoute(profile.uid) || getDefaultRouteForRole(profile.role);
+          clearPendingAuthRedirect();
+          navigate(target, { replace: true });
         } else {
           navigate('/compte-en-attente', { replace: true });
         }

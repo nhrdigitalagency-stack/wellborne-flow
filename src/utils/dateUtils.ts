@@ -155,6 +155,17 @@ export function getCurrentMonthRangeDouala(reference: Date = new Date()): { star
 }
 
 /**
+ * Calcule la plage du jour courant (start et end = aujourd'hui) dans Africa/Douala.
+ */
+export function getCurrentDayRangeDouala(reference: Date = new Date()): { start: string; end: string } {
+  const todayISO = getTodayDoualaISO(reference);
+  return {
+    start: todayISO,
+    end: todayISO,
+  };
+}
+
+/**
  * Ajoute N jours à une date YYYY-MM-DD.
  */
 export function addDaysISO(isoDate: string, days: number): string {

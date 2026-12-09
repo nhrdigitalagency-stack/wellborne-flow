@@ -1,7 +1,8 @@
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import type { UserRole } from '../types';
+import { savePendingAuthRedirect } from '../utils/routePersistence';
 
 export function getDefaultRouteForRole(role?: UserRole): string {
   if (role === 'admin') return '/admin';
@@ -17,6 +18,7 @@ export function ProtectedRoute({
   allowedRoles?: UserRole[];
 }) {
   const { firebaseUser, emailVerified, profile, loading } = useAuth();
+  const location = useLocation();
 
   if (loading) {
     return (
@@ -26,7 +28,7 @@ export function ProtectedRoute({
             WF
           </div>
           <p className="text-sm font-medium text-[#172D4D] dark:text-slate-100">
-            Chargement de votre espace WELLBORNE FLOW…
+            Chargement de votre espace WELLBORNEFLOW…
           </p>
         </div>
       </div>
@@ -34,14 +36,20 @@ export function ProtectedRoute({
   }
 
   if (!firebaseUser) {
-    return <Navigate to="/connexion" replace />;
+    const fullPath = `${location.pathname}${location.search}${location.hash}`;
+    savePendingAuthRedirect(fullPath);
+    return <Navigate to="/connexion" replace state={{ from: location }} />;
   }
 
   if (!emailVerified) {
+    const fullPath = `${location.pathname}${location.search}${location.hash}`;
+    savePendingAuthRedirect(fullPath);
     return <Navigate to="/verification-email" replace />;
   }
 
   if (!profile || profile.accountStatus !== 'active') {
+    const fullPath = `${location.pathname}${location.search}${location.hash}`;
+    savePendingAuthRedirect(fullPath);
     return <Navigate to="/compte-en-attente" replace />;
   }
 

@@ -107,6 +107,13 @@ export interface Task {
   completedSubtaskCount: number;
   completedAt?: Timestamp | null;
   deletedAt?: Timestamp | null;
+  attachments?: Array<{
+    id: string;
+    name: string;
+    url: string;
+    type: string;
+    size?: number;
+  }>;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -244,10 +251,30 @@ export interface ReportTotals {
   averageActiveProgress: number;
 }
 
+export interface ChatAttachment {
+  id: string;
+  name: string;
+  url: string;
+  type: string;
+  size?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderId: string;
+  senderName: string;
+  senderPhotoURL?: string | null;
+  recipientId?: string | null; // null for company general chat, or specific user uid for direct messaging
+  channelId: string; // 'general' or sorted pair 'uid1_uid2' for DMs
+  content: string;
+  attachments: ChatAttachment[];
+  createdAt: Timestamp;
+}
+
 export interface ActivityReport {
   id: string;
   type: 'individual' | 'collective';
-  periodKind: 'weekly' | 'monthly' | 'custom';
+  periodKind: 'daily' | 'weekly' | 'monthly' | 'custom';
   employeeId?: string | null;
   employeeName?: string | null;
   periodStart: string;

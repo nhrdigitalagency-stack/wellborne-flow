@@ -36,7 +36,7 @@ import {
   type ReportCsvTaskRow,
 } from '../../utils/taskUtils';
 
-type PeriodPreset = 'prev_week' | 'current_week' | 'current_month' | 'custom';
+type PeriodPreset = 'today' | 'prev_week' | 'current_week' | 'current_month' | 'custom';
 
 export function ReportsPage({ allowCollective = false }: { allowCollective?: boolean }) {
   const { profile, orgSettings } = useAuth();
@@ -92,7 +92,11 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
 
   const applyPreset = (p: PeriodPreset) => {
     setPreset(p);
-    if (p === 'prev_week') {
+    if (p === 'today') {
+      const t = getTodayDoualaISO();
+      setPeriodStart(t);
+      setPeriodEnd(t);
+    } else if (p === 'prev_week') {
       const r = getPreviousWeekRangeDouala();
       setPeriodStart(r.start);
       setPeriodEnd(r.end);
@@ -648,6 +652,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         <div className="inline-flex items-center bg-[#F4F6FA] dark:bg-[#0F172A] rounded-lg p-1">
           {(
             [
+              { id: 'today', label: 'Journalier' },
               { id: 'prev_week', label: 'Semaine préc.' },
               { id: 'current_week', label: 'Semaine en cours' },
               { id: 'current_month', label: 'Mois en cours' },

@@ -31,6 +31,7 @@ import type {
   UserRole,
 } from '../../types';
 import { DEFAULT_TIMEZONE } from '../../utils/dateUtils';
+import { clearSessionRouteOnLogout } from '../../utils/routePersistence';
 import { sanitizeText } from '../../utils/taskUtils';
 import { recordAuditLog } from '../audit/auditService';
 import {
@@ -347,6 +348,7 @@ export async function resendVerificationEmail(): Promise<void> {
 }
 
 export async function logoutUser(): Promise<void> {
+  clearSessionRouteOnLogout(auth.currentUser?.uid);
   await signOut(auth);
 }
 

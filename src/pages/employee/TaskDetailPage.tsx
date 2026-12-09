@@ -16,6 +16,7 @@ import {
   TaskLabelInlineList,
   TaskLabelSelector,
 } from '../../components/tasks/TaskLabels';
+import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
 import {
   ConfirmDialog,
   Modal,
@@ -201,6 +202,19 @@ export function TaskDetailPage() {
       showToast('Étiquettes de la tâche mises à jour.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erreur mise à jour étiquettes', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAttachmentsChange = async (nextAtts: TaskAttachmentItem[]) => {
+    if (!canEdit) return;
+    setSaving(true);
+    try {
+      await updatePersonalTaskDetails(profile, task, { attachments: nextAtts } as any);
+      showToast('Pièces jointes mises à jour.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erreur mise à jour pièces jointes', 'error');
     } finally {
       setSaving(false);
     }
@@ -410,6 +424,15 @@ export function TaskDetailPage() {
             <p className="text-sm text-[#172D4D]/90 dark:text-slate-300 whitespace-pre-wrap leading-relaxed">
               {task.description || 'Aucune description détaillée renseignée.'}
             </p>
+          </section>
+
+          {/* Task Attachments */}
+          <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-6">
+            <TaskAttachments
+              attachments={task.attachments || []}
+              onChange={handleAttachmentsChange}
+              editable={canEdit}
+            />
           </section>
 
           {/* Progress & Subtasks */}

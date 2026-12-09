@@ -36,6 +36,7 @@ export interface CreateTaskInput {
   labelIds?: string[];
   publicationStatus: PublicationStatus;
   subtasks: { title: string; description?: string }[];
+  attachments?: Array<{ id: string; name: string; url: string; type: string; size?: number }>;
 }
 
 function normalizeLabelIds(ids?: string[]): string[] {
@@ -88,6 +89,13 @@ export async function createPersonalTask(
       completedSubtaskCount: 0,
       completedAt: null,
       deletedAt: null,
+      attachments: (input.attachments || []).map((att) => ({
+        id: att.id,
+        name: sanitizeText(att.name, 160),
+        url: att.url,
+        type: sanitizeText(att.type, 80),
+        size: att.size || 0,
+      })),
       createdAt: now,
       updatedAt: now,
     });
@@ -146,6 +154,7 @@ export async function updatePersonalTaskDetails(
     publicationStatus?: PublicationStatus;
     status?: TaskStatus;
     progress?: number;
+    attachments?: Array<{ id: string; name: string; url: string; type: string; size?: number }>;
   }
 ): Promise<void> {
   const path = `tasks/${task.id}`;
@@ -164,6 +173,15 @@ export async function updatePersonalTaskDetails(
   if (updates.category !== undefined) patch.category = sanitizeText(updates.category, 80);
   if (updates.labelIds !== undefined) patch.labelIds = normalizeLabelIds(updates.labelIds);
   if (updates.publicationStatus !== undefined) patch.publicationStatus = updates.publicationStatus;
+  if (updates.attachments !== undefined) {
+    patch.attachments = updates.attachments.map((att) => ({
+      id: att.id,
+      name: sanitizeText(att.name, 160),
+      url: att.url,
+      type: sanitizeText(att.type, 80),
+      size: att.size || 0,
+    }));
+  }
 
   if (updates.status !== undefined) {
     // Sécurité métier : une tâche issue de mission ne peut jamais être clôturée directement par l'employé

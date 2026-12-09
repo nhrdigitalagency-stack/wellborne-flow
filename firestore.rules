@@ -892,5 +892,21 @@ service cloud.firestore {
       allow delete: if isVerified() && isValidId(labelId) && isActiveUser() &&
         (isManager() || existing().createdBy == request.auth.uid);
     }
+
+    // =========================================================================
+    // 14. MESSAGES (INTERNAL MESSENGER / CHAT BETWEEN COLLABORATORS)
+    // =========================================================================
+    match /messages/{messageId} {
+      allow get: if isVerified() && isValidId(messageId) && isActiveUser();
+      allow list: if isVerified() && isActiveUser();
+
+      allow create: if isVerified() && isValidId(messageId) &&
+        incoming().senderId == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        isActiveUser();
+
+      allow update: if false;
+      allow delete: if isVerified() && (existing().senderId == request.auth.uid || isAdmin());
+    }
   }
 }

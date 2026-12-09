@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import {
   BarChart3,
@@ -16,6 +16,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  MessageSquare,
   Moon,
   Plus,
   Settings,
@@ -30,6 +31,7 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { logoutUser } from '../../services/auth/authService';
+import { clearPendingAuthRedirect, saveLastAuthenticatedRoute } from '../../utils/routePersistence';
 import { ROLE_LABELS } from '../../utils/taskUtils';
 import { UserAvatar } from '../ui/Primitives';
 import { GlobalSearchBar } from './GlobalSearchBar';
@@ -48,6 +50,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/espace-commun': 'Espace commun',
   '/mes-missions': 'Mes missions',
   '/planning': 'Planning personnel',
+  '/messagerie': 'Messagerie interne',
   '/notifications': 'Centre de notifications',
   '/mes-rapports': 'Mes rapports',
   '/profil': 'Mon profil',
@@ -76,6 +79,12 @@ export function AppLayout() {
   const location = useLocation();
   const navigate = useNavigate();
 
+  useEffect(() => {
+    const fullPath = `${location.pathname}${location.search}${location.hash}`;
+    saveLastAuthenticatedRoute(profile?.uid, fullPath);
+    clearPendingAuthRedirect();
+  }, [profile?.uid, location.pathname, location.search, location.hash]);
+
   const pendingValidationsCount = useMemo(
     () => managedAssignments.filter((a) => a.workStatus === 'submitted').length,
     [managedAssignments]
@@ -96,6 +105,7 @@ export function AppLayout() {
       { to: '/espace-commun', label: 'Espace commun', icon: Globe },
       { to: '/mes-missions', label: 'Mes missions', icon: Target, badge: pendingMyMissionsCount },
       { to: '/planning', label: 'Planning', icon: Calendar },
+      { to: '/messagerie', label: 'Messagerie', icon: MessageSquare, badge: undefined },
       { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount },
       { to: '/mes-rapports', label: 'Mes rapports', icon: BarChart3 },
     ];
@@ -151,7 +161,7 @@ export function AppLayout() {
     if (ROUTE_TITLES[location.pathname]) return ROUTE_TITLES[location.pathname];
     if (location.pathname.startsWith('/taches/')) return 'Détail de la tâche';
     if (location.pathname.startsWith('/missions/')) return 'Détail de la mission';
-    return 'WELLBORNE FLOW';
+    return 'WELLBORNEFLOW';
   }, [location.pathname]);
 
   const handleLogout = async () => {

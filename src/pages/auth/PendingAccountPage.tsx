@@ -4,6 +4,7 @@ import { Clock, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getDefaultRouteForRole } from '../../routes/ProtectedRoute';
 import { logoutUser } from '../../services/auth/authService';
+import { clearPendingAuthRedirect, getRestorableRoute } from '../../utils/routePersistence';
 import { AuthShell } from './AuthShell';
 
 export function PendingAccountPage() {
@@ -17,7 +18,9 @@ export function PendingAccountPage() {
       return;
     }
     if (profile && profile.accountStatus === 'active') {
-      navigate(getDefaultRouteForRole(profile.role), { replace: true });
+      const target = getRestorableRoute(profile.uid) || getDefaultRouteForRole(profile.role);
+      clearPendingAuthRedirect();
+      navigate(target, { replace: true });
     }
   }, [firebaseUser, emailVerified, profile, navigate]);
 

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Loader2, Plus, Trash2 } from 'lucide-react';
 import { LabelManagerModal, TaskLabelSelector } from '../../components/tasks/TaskLabels';
+import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { createPersonalTask } from '../../services/tasks/taskService';
@@ -29,6 +30,7 @@ export function CreateTaskPage() {
   const [priority, setPriority] = useState<TaskPriority>('normal');
   const [category, setCategory] = useState(TASK_CATEGORIES[0]);
   const [selectedLabelIds, setSelectedLabelIds] = useState<string[]>([]);
+  const [attachments, setAttachments] = useState<TaskAttachmentItem[]>([]);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
   const [steps, setSteps] = useState<StepDraft[]>([{ id: '1', title: '', description: '' }]);
   const [submitting, setSubmitting] = useState(false);
@@ -88,6 +90,7 @@ export function CreateTaskPage() {
         labelIds: selectedLabelIds,
         publicationStatus,
         subtasks: steps.filter((s) => s.title.trim().length > 0),
+        attachments,
       });
       showToast(
         publicationStatus === 'published'
@@ -326,6 +329,11 @@ export function CreateTaskPage() {
               </div>
             ))}
           </div>
+        </div>
+
+        {/* Task Attachments */}
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-700/80">
+          <TaskAttachments attachments={attachments} onChange={setAttachments} editable={true} />
         </div>
 
         {/* Submit Actions */}

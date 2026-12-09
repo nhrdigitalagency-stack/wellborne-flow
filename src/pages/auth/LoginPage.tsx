@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getDefaultRouteForRole } from '../../routes/ProtectedRoute';
@@ -8,11 +8,13 @@ import {
   loginWithGoogle,
   translateFirebaseAuthError,
 } from '../../services/auth/authService';
+import { clearPendingAuthRedirect, getRestorableRoute } from '../../utils/routePersistence';
 import { AuthShell } from './AuthShell';
 
 export function LoginPage() {
   const { firebaseUser, emailVerified, profile, loading } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -20,6 +22,8 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const [googleSubmitting, setGoogleSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const stateFrom = (location.state as { from?: { pathname?: string; search?: string; hash?: string } } | null)?.from;
 
   useEffect(() => {
     if (loading || !firebaseUser) return;
@@ -31,10 +35,12 @@ export function LoginPage() {
       if (profile.accountStatus !== 'active') {
         navigate('/compte-en-attente', { replace: true });
       } else {
-        navigate(getDefaultRouteForRole(profile.role), { replace: true });
+        const target = getRestorableRoute(profile.uid, stateFrom) || getDefaultRouteForRole(profile.role);
+        clearPendingAuthRedirect();
+        navigate(target, { replace: true });
       }
     }
-  }, [firebaseUser, emailVerified, profile, loading, navigate]);
+  }, [firebaseUser, emailVerified, profile, loading, navigate, stateFrom]);
 
   const handleEmailLogin = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -48,7 +54,9 @@ export function LoginPage() {
     try {
       const userProfile = await loginWithEmail(email, password);
       if (userProfile.accountStatus === 'active') {
-        navigate(getDefaultRouteForRole(userProfile.role), { replace: true });
+        const target = getRestorableRoute(userProfile.uid, stateFrom) || getDefaultRouteForRole(userProfile.role);
+        clearPendingAuthRedirect();
+        navigate(target, { replace: true });
       } else {
         navigate('/compte-en-attente', { replace: true });
       }
@@ -65,7 +73,9 @@ export function LoginPage() {
     try {
       const userProfile = await loginWithGoogle();
       if (userProfile.accountStatus === 'active') {
-        navigate(getDefaultRouteForRole(userProfile.role), { replace: true });
+        const target = getRestorableRoute(userProfile.uid, stateFrom) || getDefaultRouteForRole(userProfile.role);
+        clearPendingAuthRedirect();
+        navigate(target, { replace: true });
       } else {
         navigate('/compte-en-attente', { replace: true });
       }

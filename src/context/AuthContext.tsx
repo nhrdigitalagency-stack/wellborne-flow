@@ -64,12 +64,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let unsubOrg: (() => void) | null = null;
     let currentUid: string | null = null;
     let activeRun = 0;
+    let disposed = false;
 
     const unsubAuth = onIdTokenChanged(auth, async (user) => {
       const runId = ++activeRun;
-      setFirebaseUser(user);
 
       if (!user) {
+        await auth.authStateReady();
+        if (disposed || runId !== activeRun) return;
+        if (auth.currentUser) {
+          return;
+        }
         currentUid = null;
         if (unsubProfile) {
           unsubProfile();
@@ -79,6 +84,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           unsubOrg();
           unsubOrg = null;
         }
+        setFirebaseUser(null);
         setEmailVerified(false);
         setTokenReady(false);
         setProfile(null);
@@ -86,12 +92,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      setFirebaseUser(user);
+
       const verifiedNow = Boolean(user.emailVerified);
       setEmailVerified(verifiedNow);
 
       if (verifiedNow) {
         const claimsVerified = await ensureVerifiedIdToken(user);
-        if (runId !== activeRun) return;
+        if (disposed || runId !== activeRun) return;
         setTokenReady(claimsVerified);
       } else {
         setTokenReady(false);
@@ -118,7 +126,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         console.error('Erreur initialisation profil:', err);
       }
 
-      if (runId !== activeRun) return;
+      if (disposed || runId !== activeRun) return;
 
       unsubProfile = onSnapshot(
         doc(db, 'users', user.uid),
@@ -142,6 +150,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     });
 
     return () => {
+      disposed = true;
       activeRun++;
       unsubAuth();
       if (unsubProfile) unsubProfile();

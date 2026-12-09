@@ -23,6 +23,7 @@ import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
 import { CalendarPage } from './pages/employee/CalendarPage';
 import { CreateTaskPage } from './pages/employee/CreateTaskPage';
 import { EmployeeDashboardPage } from './pages/employee/EmployeeDashboardPage';
+import { MessengerPage } from './pages/employee/MessengerPage';
 import { MyMissionsPage } from './pages/employee/MyMissionsPage';
 import { MyTasksPage } from './pages/employee/MyTasksPage';
 import { NotificationsPage } from './pages/employee/NotificationsPage';
@@ -36,6 +37,7 @@ import { EmployeesDirectoryPage } from './pages/manager/EmployeesDirectoryPage';
 import { ManagerDashboardPage } from './pages/manager/ManagerDashboardPage';
 import { ValidationsPage } from './pages/manager/ValidationsPage';
 import { getDefaultRouteForRole, ProtectedRoute } from './routes/ProtectedRoute';
+import { getRestorableRoute } from './utils/routePersistence';
 
 function HomeRedirect() {
   const { firebaseUser, emailVerified, profile, loading } = useAuth();
@@ -43,7 +45,7 @@ function HomeRedirect() {
     return (
       <div className="min-h-screen bg-[#F4F6FA] dark:bg-[#0B1320] flex items-center justify-center">
         <p className="text-sm font-medium text-[#172D4D] dark:text-slate-100">
-          Chargement de WELLBORNE FLOW…
+          Chargement de WELLBORNEFLOW…
         </p>
       </div>
     );
@@ -53,7 +55,8 @@ function HomeRedirect() {
   if (!profile || profile.accountStatus !== 'active') {
     return <Navigate to="/compte-en-attente" replace />;
   }
-  return <Navigate to={getDefaultRouteForRole(profile.role)} replace />;
+  const restored = getRestorableRoute(profile.uid);
+  return <Navigate to={restored || getDefaultRouteForRole(profile.role)} replace />;
 }
 
 export default function App() {
@@ -88,6 +91,7 @@ export default function App() {
                   <Route path="/espace-commun" element={<SharedWorkspacePage />} />
                   <Route path="/mes-missions" element={<MyMissionsPage />} />
                   <Route path="/planning" element={<CalendarPage teamMode={false} />} />
+                  <Route path="/messagerie" element={<MessengerPage />} />
                   <Route path="/notifications" element={<NotificationsPage />} />
                   <Route path="/mes-rapports" element={<ReportsPage allowCollective={false} />} />
                   <Route path="/profil" element={<ProfileSettingsPage initialTab="profile" />} />
