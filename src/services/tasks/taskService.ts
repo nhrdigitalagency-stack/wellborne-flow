@@ -50,6 +50,33 @@ function normalizeLabelIds(ids?: string[]): string[] {
   return Array.from(unique);
 }
 
+function normalizeTaskAttachments(
+  attachments?: Array<{ id: string; name: string; url: string; type: string; size?: number }>
+) {
+  const list = attachments || [];
+  if (list.length > 10) {
+    throw new Error('Maximum 10 fichiers joints autorisés par tâche.');
+  }
+  const totalSize = list.reduce((s, a) => s + (a.size || 0), 0);
+  if (totalSize > 650 * 1024) {
+    throw new Error('Les pièces jointes dépassent la limite autorisée (650 Ko au total).');
+  }
+  return list.map((att, idx) => {
+    if (!att.url || att.url.length > 950000) {
+      throw new Error(
+        `Le fichier « ${att.name || 'joint'} » dépasse la taille maximale autorisée.`
+      );
+    }
+    return {
+      id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
+      name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
+      url: att.url,
+      type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
+      size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
+    };
+  });
+}
+
 export async function createPersonalTask(
   actor: UserPrivate,
   input: CreateTaskInput
@@ -60,6 +87,7 @@ export async function createPersonalTask(
   const validSubtasks = input.subtasks
     .map((s) => ({ title: sanitizeText(s.title, 200), description: sanitizeText(s.description || '', 1000) }))
     .filter((s) => s.title.length > 0);
+  const normalizedAttachments = normalizeTaskAttachments(input.attachments);
 
   const now = serverTimestamp();
 
@@ -89,13 +117,7 @@ export async function createPersonalTask(
       completedSubtaskCount: 0,
       completedAt: null,
       deletedAt: null,
-      attachments: (input.attachments || []).map((att) => ({
-        id: att.id,
-        name: sanitizeText(att.name, 160),
-        url: att.url,
-        type: sanitizeText(att.type, 80),
-        size: att.size || 0,
-      })),
+      attachments: normalizedAttachments,
       createdAt: now,
       updatedAt: now,
     });
@@ -174,13 +196,7 @@ export async function updatePersonalTaskDetails(
   if (updates.labelIds !== undefined) patch.labelIds = normalizeLabelIds(updates.labelIds);
   if (updates.publicationStatus !== undefined) patch.publicationStatus = updates.publicationStatus;
   if (updates.attachments !== undefined) {
-    patch.attachments = updates.attachments.map((att) => ({
-      id: att.id,
-      name: sanitizeText(att.name, 160),
-      url: att.url,
-      type: sanitizeText(att.type, 80),
-      size: att.size || 0,
-    }));
+    patch.attachments = normalizeTaskAttachments(updates.attachments);
   }
 
   if (updates.status !== undefined) {
@@ -372,7 +388,12 @@ export async function toggleSubtaskCompletion(
     if (task.source === 'mission' && task.assignmentId) {
       await updateDoc(doc(db, 'missionAssignments', task.assignmentId), {
         progress: nextProgress,
-        workStatus: task.status === 'blocked' ? 'blocked' : 'in_progress',
+        workStatus:
+          nextStatus === 'blocked'
+            ? 'blocked'
+            : nextStatus === 'submitted'
+            ? 'submitted'
+            : 'in_progress',
         updatedAt: serverTimestamp(),
       });
     }
@@ -386,15 +407,21 @@ export async function removeSubtask(
   subtaskId: string,
   allSubtasks: Subtask[]
 ): Promise<void> {
+  if (task.status === 'completed' || task.status === 'cancelled') {
+    throw new Error('Impossible de modifier les étapes d’une tâche déjà terminée ou annulée.');
+  }
   const path = `tasks/${task.id}/subtasks/${subtaskId}`;
   try {
     await deleteDoc(doc(db, 'tasks', task.id, 'subtasks', subtaskId));
     const remaining = allSubtasks.filter((s) => s.id !== subtaskId);
     const completedCount = remaining.filter((s) => s.completed).length;
     const nextMode = remaining.length > 0 ? 'auto' : 'manual';
+    const rawAuto = computeAutoProgress(completedCount, remaining.length);
     const nextProgress =
       remaining.length > 0
-        ? Math.min(task.status === 'completed' ? 100 : 99, computeAutoProgress(completedCount, remaining.length))
+        ? task.source === 'mission'
+          ? Math.min(99, rawAuto)
+          : rawAuto
         : 0;
 
     await updateDoc(doc(db, 'tasks', task.id), {
@@ -404,6 +431,19 @@ export async function removeSubtask(
       progress: nextProgress,
       updatedAt: serverTimestamp(),
     });
+
+    if (task.source === 'mission' && task.assignmentId) {
+      await updateDoc(doc(db, 'missionAssignments', task.assignmentId), {
+        progress: nextProgress,
+        workStatus:
+          task.status === 'blocked'
+            ? 'blocked'
+            : task.status === 'submitted'
+            ? 'submitted'
+            : 'in_progress',
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
   }

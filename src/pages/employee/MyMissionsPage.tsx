@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Check, ExternalLink, Loader2, X } from 'lucide-react';
+import { TaskAttachments } from '../../components/tasks/TaskAttachments';
 import {
   EmptyState,
   Modal,
@@ -190,6 +191,15 @@ export function MyMissionsPage() {
                       <p className="text-xs text-[#667085] dark:text-slate-400">
                         <strong>Instructions :</strong> {mission.instructions}
                       </p>
+                    )}
+                    {mission?.attachments && mission.attachments.length > 0 && (
+                      <div className="pt-3">
+                        <TaskAttachments
+                          attachments={mission.attachments}
+                          editable={false}
+                          label="Pièces jointes de la mission"
+                        />
+                      </div>
                     )}
                   </div>
 

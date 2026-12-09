@@ -66,6 +66,20 @@ service cloud.firestore {
       return !(field in data) || data[field] == null || data[field] is timestamp;
     }
 
+    function isValidAttachments(listData) {
+      return listData is list && listData.size() <= 10 &&
+        (listData.size() == 0 || (
+          listData[0] is map &&
+          listData[0].keys().hasAll(['id', 'name', 'url', 'type']) &&
+          listData[0].keys().hasOnly(['id', 'name', 'url', 'type', 'size']) &&
+          listData[0].id is string && listData[0].id.size() >= 1 && listData[0].id.size() <= 128 &&
+          listData[0].name is string && listData[0].name.size() >= 1 && listData[0].name.size() <= 160 &&
+          listData[0].url is string && listData[0].url.size() >= 1 && listData[0].url.size() <= 950000 &&
+          listData[0].type is string && listData[0].type.size() <= 80 &&
+          (!('size' in listData[0]) || (listData[0].size is number && listData[0].size >= 0 && listData[0].size <= 700000))
+        ));
+    }
+
     // =========================================================================
     // VALIDATION BLUEPRINTS (PILLAR 2: ANTI-UPDATE-GAP)
     // =========================================================================
@@ -147,7 +161,7 @@ service cloud.firestore {
         'title', 'description', 'createdBy', 'creatorName', 'ownerId', 'ownerName',
         'source', 'missionId', 'assignmentId', 'startAt', 'plannedDate', 'dueAt',
         'priority', 'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
-        'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'createdAt', 'updatedAt'
+        'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'attachments', 'createdAt', 'updatedAt'
       ]) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
       data.description is string && data.description.size() <= 4000 &&
@@ -172,6 +186,7 @@ service cloud.firestore {
       data.completedSubtaskCount is number && data.completedSubtaskCount >= 0 && data.completedSubtaskCount <= data.subtaskCount &&
       isValidOptionalTimestamp(data, 'completedAt') &&
       isValidOptionalTimestamp(data, 'deletedAt') &&
+      (!('attachments' in data) || isValidAttachments(data.attachments)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -204,7 +219,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'title', 'description', 'objectives', 'instructions', 'createdBy', 'creatorName',
         'startAt', 'dueAt', 'priority', 'status', 'category', 'checklistTemplate',
-        'assignedEmployeeIds', 'createdAt', 'updatedAt'
+        'assignedEmployeeIds', 'attachments', 'createdAt', 'updatedAt'
       ]) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
       data.description is string && data.description.size() <= 4000 &&
@@ -221,6 +236,7 @@ service cloud.firestore {
       (data.checklistTemplate.size() == 0 || data.checklistTemplate[0] is string) &&
       data.assignedEmployeeIds is list && data.assignedEmployeeIds.size() <= 50 &&
       (data.assignedEmployeeIds.size() == 0 || data.assignedEmployeeIds[0] is string) &&
+      (!('attachments' in data) || isValidAttachments(data.attachments)) &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
     }
@@ -277,7 +293,7 @@ service cloud.firestore {
       ] &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
       data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
-      data.entityType in ['task', 'mission', 'assignment', 'report', 'account'] &&
+      data.entityType in ['task', 'mission', 'assignment', 'report', 'account', 'message'] &&
       data.entityId is string && data.entityId.size() <= 128 &&
       isValidOptionalTimestamp(data, 'readAt') &&
       data.createdAt is timestamp;
@@ -323,7 +339,7 @@ service cloud.firestore {
         'type', 'periodKind', 'employeeId', 'employeeName', 'periodStart', 'periodEnd', 'totals', 'completionRate', 'generatedBy', 'generatedAt'
       ]) &&
       data.type in ['individual', 'collective'] &&
-      data.periodKind in ['weekly', 'monthly', 'custom'] &&
+      data.periodKind in ['daily', 'weekly', 'monthly', 'custom'] &&
       isValidOptionalString(data, 'employeeId', 128) &&
       isValidOptionalString(data, 'employeeName', 160) &&
       data.periodStart is string && data.periodStart.size() >= 8 && data.periodStart.size() <= 40 &&
@@ -379,6 +395,32 @@ service cloud.firestore {
       data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 160 &&
       data.createdAt is timestamp &&
       data.updatedAt is timestamp;
+    }
+
+    function isValidMessage(data) {
+      return data.keys().hasAll([
+        'senderId', 'senderName', 'channelId', 'participants', 'content', 'attachments', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'senderId', 'senderName', 'senderPhotoURL', 'recipientId', 'channelId',
+        'participants', 'content', 'attachments', 'createdAt'
+      ]) &&
+      isValidId(data.senderId) &&
+      data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 160 &&
+      isValidOptionalString(data, 'senderPhotoURL', 500) &&
+      isValidOptionalString(data, 'recipientId', 128) &&
+      data.channelId is string && data.channelId.size() >= 1 && data.channelId.size() <= 260 &&
+      data.participants is list && data.participants.size() >= 1 && data.participants.size() <= 2 &&
+      data.participants[0] is string &&
+      (
+        (data.channelId == 'general' && (!('recipientId' in data) || data.recipientId == null) && data.participants.size() == 1 && data.participants[0] == 'company') ||
+        (data.channelId != 'general' && 'recipientId' in data && data.recipientId is string && data.recipientId.size() >= 1 &&
+          request.auth.uid in data.participants && data.recipientId in data.participants)
+      ) &&
+      data.content is string && data.content.size() <= 4000 &&
+      isValidAttachments(data.attachments) &&
+      (data.content.size() > 0 || data.attachments.size() > 0) &&
+      data.createdAt is timestamp;
     }
 
     // =========================================================================
@@ -524,7 +566,7 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'startAt', 'plannedDate', 'dueAt', 'priority',
             'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
-            'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'updatedAt'
+            'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'attachments', 'updatedAt'
           ])) ||
           // Manager review of mission task (approve -> completed OR request corrections)
           (isManager() && existing().source == 'mission' &&
@@ -540,7 +582,7 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'startAt', 'plannedDate', 'dueAt', 'priority',
               'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
-              'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'updatedAt'
+              'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'attachments', 'updatedAt'
             ])) ||
           // Owner executing active mission task (CANNOT self-approve to 'completed')
           (existing().ownerId == request.auth.uid &&
@@ -549,7 +591,7 @@ service cloud.firestore {
             incoming().status in ['todo', 'in_progress', 'blocked', 'submitted', 'changes_requested'] &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'plannedDate', 'labelIds', 'status', 'progressMode', 'progress',
-              'subtaskCount', 'completedSubtaskCount', 'updatedAt'
+              'subtaskCount', 'completedSubtaskCount', 'attachments', 'updatedAt'
             ]))
         );
 
@@ -631,12 +673,12 @@ service cloud.firestore {
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
             'title', 'description', 'objectives', 'instructions', 'startAt', 'dueAt',
-            'priority', 'status', 'category', 'checklistTemplate', 'assignedEmployeeIds', 'updatedAt'
+            'priority', 'status', 'category', 'checklistTemplate', 'assignedEmployeeIds', 'attachments', 'updatedAt'
           ])) ||
           (!(existing().status in ['closed', 'cancelled']) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'title', 'description', 'objectives', 'instructions', 'startAt', 'dueAt',
-              'priority', 'status', 'category', 'checklistTemplate', 'assignedEmployeeIds', 'updatedAt'
+              'priority', 'status', 'category', 'checklistTemplate', 'assignedEmployeeIds', 'attachments', 'updatedAt'
             ]))
         );
 
@@ -897,16 +939,26 @@ service cloud.firestore {
     // 14. MESSAGES (INTERNAL MESSENGER / CHAT BETWEEN COLLABORATORS)
     // =========================================================================
     match /messages/{messageId} {
-      allow get: if isVerified() && isValidId(messageId) && isActiveUser();
-      allow list: if isVerified() && isActiveUser();
+      allow get: if isVerified() && isValidId(messageId) && isActiveUser() && (
+        resource == null ||
+        existing().channelId == 'general' ||
+        ('participants' in existing() && existing().participants is list && request.auth.uid in existing().participants) ||
+        isAdmin()
+      );
 
-      allow create: if isVerified() && isValidId(messageId) &&
+      allow list: if isVerified() && (
+        resource.data.channelId == 'general' ||
+        request.auth.uid in resource.data.participants ||
+        isBootstrapAdmin()
+      );
+
+      allow create: if isVerified() && isValidId(messageId) && isValidMessage(incoming()) &&
         incoming().senderId == request.auth.uid &&
         incoming().createdAt == request.time &&
         isActiveUser();
 
       allow update: if false;
-      allow delete: if isVerified() && (existing().senderId == request.auth.uid || isAdmin());
+      allow delete: if isVerified() && isValidId(messageId) && (existing().senderId == request.auth.uid || isAdmin());
     }
   }
 }

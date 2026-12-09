@@ -1,6 +1,9 @@
 import React, { useState } from 'react';
-import { Download, FileText, Image as ImageIcon, Paperclip, Trash2, Video } from 'lucide-react';
+import { Download, FileText, Paperclip, Trash2, Video } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+
+export const MAX_ATTACHMENTS_COUNT = 10;
+export const MAX_ATTACHMENTS_BYTES = 650 * 1024; // ~650 Ko bruts (< 900 Ko en base64)
 
 export interface TaskAttachmentItem {
   id: string;
@@ -14,9 +17,17 @@ interface TaskAttachmentsProps {
   attachments: TaskAttachmentItem[];
   onChange?: (attachments: TaskAttachmentItem[]) => void;
   editable?: boolean;
+  label?: string;
 }
 
 export function fileToAttachmentItem(file: File): Promise<TaskAttachmentItem> {
+  if (file.size > MAX_ATTACHMENTS_BYTES) {
+    return Promise.reject(
+      new Error(
+        `Le fichier « ${file.name} » (${Math.round(file.size / 1024)} Ko) dépasse la limite de 650 Ko.`
+      )
+    );
+  }
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -37,6 +48,7 @@ export function TaskAttachments({
   attachments = [],
   onChange,
   editable = true,
+  label = 'Fichiers joints',
 }: TaskAttachmentsProps) {
   const { showToast } = useToast();
   const [uploading, setUploading] = useState(false);
@@ -46,15 +58,40 @@ export function TaskAttachments({
     if (!files || files.length === 0) return;
     setUploading(true);
     try {
+      if (attachments.length + files.length > MAX_ATTACHMENTS_COUNT) {
+        showToast(
+          `Maximum ${MAX_ATTACHMENTS_COUNT} pièces jointes par élément.`,
+          'error'
+        );
+        return;
+      }
+
       const newItems: TaskAttachmentItem[] = [];
+      let runningBytes = attachments.reduce((sum, a) => sum + (a.size || 0), 0);
+
       for (let i = 0; i < files.length; i++) {
-        const item = await fileToAttachmentItem(files[i]);
+        const file = files[i];
+        if (runningBytes + file.size > MAX_ATTACHMENTS_BYTES) {
+          showToast(
+            `La taille cumulée des fichiers ne peut pas dépasser 650 Ko (« ${file.name} » ignoré).`,
+            'error'
+          );
+          continue;
+        }
+        const item = await fileToAttachmentItem(file);
+        runningBytes += file.size;
         newItems.push(item);
       }
-      onChange?.([...attachments, ...newItems]);
-      showToast(`${newItems.length} fichier(s) joint(s) avec succès.`);
-    } catch {
-      showToast('Erreur lors du chargement des fichiers joints.', 'error');
+
+      if (newItems.length > 0) {
+        onChange?.([...attachments, ...newItems]);
+        showToast(`${newItems.length} fichier(s) joint(s) avec succès.`);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur lors du chargement des fichiers joints.',
+        'error'
+      );
     } finally {
       setUploading(false);
       e.target.value = '';
@@ -74,12 +111,19 @@ export function TaskAttachments({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between">
-        <label className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200">
-          Fichiers joints ({attachments.length})
-        </label>
+      <div className="flex items-center justify-between gap-2">
+        <div>
+          <span className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200">
+            {label} ({attachments.length})
+          </span>
+          {editable && (
+            <span className="text-[11px] text-[#667085] dark:text-slate-400">
+              Images, PDF, JSON, vidéos ou documents (max. 10 fichiers, 650 Ko au total)
+            </span>
+          )}
+        </div>
         {editable && (
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3578C8] dark:text-blue-400 bg-[#EAF2FC] dark:bg-blue-950/50 hover:bg-[#dce9fa] dark:hover:bg-blue-950 rounded-lg cursor-pointer transition-colors">
+          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3578C8] dark:text-blue-400 bg-[#EAF2FC] dark:bg-blue-950/50 hover:bg-[#dce9fa] dark:hover:bg-blue-950 rounded-lg cursor-pointer transition-colors shrink-0">
             <Paperclip className="w-3.5 h-3.5" />
             <span>{uploading ? 'Ajout…' : 'Joindre des fichiers'}</span>
             <input
@@ -95,7 +139,7 @@ export function TaskAttachments({
 
       {attachments.length === 0 ? (
         <p className="text-xs text-[#667085] dark:text-slate-400 italic">
-          Aucun fichier joint à cette tâche.
+          Aucun fichier joint.
         </p>
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">

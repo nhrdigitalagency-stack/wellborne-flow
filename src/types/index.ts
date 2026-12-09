@@ -148,6 +148,7 @@ export interface Mission {
   category: string;
   checklistTemplate: string[];
   assignedEmployeeIds: string[];
+  attachments?: ChatAttachment[];
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -206,7 +207,7 @@ export interface AppNotification {
   type: NotificationType;
   title: string;
   message: string;
-  entityType: 'task' | 'mission' | 'assignment' | 'report' | 'account';
+  entityType: 'task' | 'mission' | 'assignment' | 'report' | 'account' | 'message';
   entityId: string;
   readAt?: Timestamp | null;
   createdAt: Timestamp;
@@ -265,7 +266,8 @@ export interface ChatMessage {
   senderName: string;
   senderPhotoURL?: string | null;
   recipientId?: string | null; // null for company general chat, or specific user uid for direct messaging
-  channelId: string; // 'general' or sorted pair 'uid1_uid2' for DMs
+  channelId: string; // 'general' or sorted pair 'dm_uid1_uid2' for DMs
+  participants?: string[]; // ['company'] or [senderUid, recipientUid]
   content: string;
   attachments: ChatAttachment[];
   createdAt: Timestamp;

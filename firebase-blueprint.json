@@ -84,6 +84,7 @@
         "completedSubtaskCount": { "type": "number" },
         "completedAt": { "type": "string", "format": "date-time" },
         "deletedAt": { "type": "string", "format": "date-time" },
+        "attachments": { "type": "array", "description": "Pièces jointes associées à la tâche (maximum 10)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -124,6 +125,7 @@
         "category": { "type": "string", "maxLength": 80 },
         "checklistTemplate": { "type": "array" },
         "assignedEmployeeIds": { "type": "array" },
+        "attachments": { "type": "array", "description": "Pièces jointes associées à la mission (maximum 10)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -168,7 +170,7 @@
         "type": { "type": "string", "enum": ["mission_assigned", "mission_accepted", "mission_rejected", "task_due_soon", "task_overdue", "comment_added", "work_submitted", "work_approved", "changes_requested", "daily_reminder", "account_activated"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
-        "entityType": { "type": "string", "enum": ["task", "mission", "assignment", "report", "account"] },
+        "entityType": { "type": "string", "enum": ["task", "mission", "assignment", "report", "account", "message"] },
         "entityId": { "type": "string", "maxLength": 128 },
         "readAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" }
@@ -211,7 +213,7 @@
       "type": "object",
       "properties": {
         "type": { "type": "string", "enum": ["individual", "collective"] },
-        "periodKind": { "type": "string", "enum": ["weekly", "monthly", "custom"] },
+        "periodKind": { "type": "string", "enum": ["daily", "weekly", "monthly", "custom"] },
         "employeeId": { "type": "string", "maxLength": 128 },
         "employeeName": { "type": "string", "maxLength": 160 },
         "periodStart": { "type": "string", "maxLength": 40 },
@@ -266,6 +268,23 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["name", "group", "color", "workspaceVisibility", "createdBy", "creatorName", "createdAt", "updatedAt"]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "Message interne collaboratif sur le canal général ou en messagerie directe avec pièces jointes.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "senderPhotoURL": { "type": "string", "maxLength": 500 },
+        "recipientId": { "type": "string", "maxLength": 128 },
+        "channelId": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "participants": { "type": "array", "description": "Participants autorisés (['company'] pour général ou [uid1, uid2] pour DM)." },
+        "content": { "type": "string", "maxLength": 4000 },
+        "attachments": { "type": "array", "description": "Fichiers joints au message (maximum 10)." },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "channelId", "participants", "content", "attachments", "createdAt"]
     }
   },
   "firestore": {
@@ -311,7 +330,7 @@
     },
     "/reports/{reportId}": {
       "schema": { "$ref": "#/entities/Report" },
-      "description": "Rapports hebdomadaires et mensuels individuels et collectifs."
+      "description": "Rapports journaliers, hebdomadaires et mensuels individuels et collectifs."
     },
     "/reminderDeliveries/{deliveryId}": {
       "schema": { "$ref": "#/entities/ReminderDelivery" },
@@ -324,6 +343,10 @@
     "/taskLabels/{labelId}": {
       "schema": { "$ref": "#/entities/TaskLabel" },
       "description": "Étiquettes personnalisées d'entreprise (priorité, département, type de projet) applicables aux tâches."
+    },
+    "/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages de la messagerie interne entre collaborateurs (canal général et discussions directes)."
     }
   }
 }

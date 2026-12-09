@@ -295,6 +295,15 @@ runTest('Formule officielle des rapports : taux de réalisation vs progression a
   assert.equal(result.totals.missionsAccepted, 1);
   assert.equal(result.totals.missionsRejected, 1);
   assert.equal(result.totals.approvedCount, 1);
+
+  const inverted = computeReportMetrics(
+    sampleTasks,
+    sampleAssignments,
+    '2026-11-22',
+    '2026-11-16',
+    '2026-11-23'
+  );
+  assert.deepEqual(inverted, result);
 });
 
 // 4. Vérification statique des invariants critiques de firestore.rules
@@ -323,6 +332,14 @@ runTest('Invariants de sécurité statiques dans firestore.rules', () => {
   assert.match(rules, /match \/taskLabels\/\{labelId\}/);
   assert.match(rules, /function isValidTaskLabel\(data\)/);
   assert.match(rules, /labelIds/);
+  // Vérification des pièces jointes sur tasks & missions + rapports journaliers + messagerie sécurisée
+  assert.match(rules, /function isValidAttachments\(listData\)/);
+  assert.match(rules, /'attachments'/);
+  assert.match(rules, /data\.periodKind in \['daily', 'weekly', 'monthly', 'custom'\]/);
+  assert.match(rules, /function isValidMessage\(data\)/);
+  assert.match(rules, /match \/messages\/\{messageId\}[\s\S]*isValidMessage\(incoming\(\)\)/);
+  assert.match(rules, /request\.auth\.uid in resource\.data\.participants/);
+  assert.match(rules, /data\.entityType in \['task', 'mission', 'assignment', 'report', 'account', 'message'\]/);
   // Vérification miroir identique dans firebase/firestore.rules
   const mirrored = fs.readFileSync(path.resolve(process.cwd(), 'firebase/firestore.rules'), 'utf8');
   assert.equal(rules, mirrored);
@@ -423,7 +440,7 @@ runTest('Recherche globale sur les étiquettes personnalisées (priorité, dépa
       color: 'blue',
       workspaceVisibility: 'company',
       createdBy: 'u1',
-      createdByName: 'Alice Ndongo',
+      creatorName: 'Alice Ndongo',
       createdAt: fakeTimestamp('2026-11-20'),
       updatedAt: fakeTimestamp('2026-11-20'),
     },
@@ -431,10 +448,10 @@ runTest('Recherche globale sur les étiquettes personnalisées (priorité, dépa
       id: 'lbl-proj-erp',
       name: 'Migration ERP',
       group: 'project_type',
-      color: 'emerald',
+      color: 'green',
       workspaceVisibility: 'company',
       createdBy: 'u1',
-      createdByName: 'Alice Ndongo',
+      creatorName: 'Alice Ndongo',
       createdAt: fakeTimestamp('2026-11-20'),
       updatedAt: fakeTimestamp('2026-11-20'),
     },
@@ -693,9 +710,8 @@ runTest('Classement du résumé des tâches prioritaires du jour (retards puis p
     dueAt: '2026-11-25',
     progress: 0,
     progressMode: 'manual',
-    subtasksCount: 0,
-    completedSubtasksCount: 0,
-    commentsCount: 0,
+    subtaskCount: 0,
+    completedSubtaskCount: 0,
     completedAt: null,
     deletedAt: null,
     createdAt: fakeTimestamp('2026-11-20'),

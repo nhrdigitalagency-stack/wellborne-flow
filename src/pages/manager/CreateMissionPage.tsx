@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Check, Loader2, Plus, Trash2, Users } from 'lucide-react';
+import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
 import { UserAvatar } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -26,6 +27,7 @@ export function CreateMissionPage() {
   const [priority, setPriority] = useState<TaskPriority>('high');
   const [category, setCategory] = useState(TASK_CATEGORIES[0]);
   const [steps, setSteps] = useState<string[]>(['']);
+  const [attachments, setAttachments] = useState<TaskAttachmentItem[]>([]);
   const [selectedUids, setSelectedUids] = useState<string[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,6 +76,7 @@ export function CreateMissionPage() {
         category,
         checklistTemplate: steps.filter((s) => s.trim().length > 0),
         assignees,
+        attachments,
       });
       showToast(
         `Mission publiée : ${assignees.length} affectation${
@@ -289,6 +292,15 @@ export function CreateMissionPage() {
                 </button>
               </div>
             ))}
+          </div>
+
+          <div className="pt-4 border-t border-slate-200 dark:border-slate-700/80">
+            <TaskAttachments
+              attachments={attachments}
+              onChange={setAttachments}
+              editable={true}
+              label="Documents / fichiers joints à la mission"
+            />
           </div>
         </div>
 

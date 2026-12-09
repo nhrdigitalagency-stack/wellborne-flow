@@ -121,28 +121,30 @@ export function computeReportMetrics(
   periodEnd: string,
   todayISO: string = getTodayDoualaISO()
 ): { totals: ReportTotals; completionRate: number } {
+  const [rangeStart, rangeEnd] =
+    periodStart <= periodEnd ? [periodStart, periodEnd] : [periodEnd, periodStart];
   const nonDeletedTasks = tasks.filter((t) => !t.deletedAt && t.status !== 'cancelled');
 
   const tasksCreated = nonDeletedTasks.filter((t) => {
     const createdDay = timestampToDoualaISO(t.createdAt);
-    return createdDay !== null && createdDay >= periodStart && createdDay <= periodEnd;
+    return createdDay !== null && createdDay >= rangeStart && createdDay <= rangeEnd;
   }).length;
 
   const tasksPlanned = nonDeletedTasks.filter((t) => {
     const p = t.plannedDate?.slice(0, 10);
-    return Boolean(p && p >= periodStart && p <= periodEnd);
+    return Boolean(p && p >= rangeStart && p <= rangeEnd);
   }).length;
 
-  // Tâches attendues pendant la période (échéance dueAt comprise dans [periodStart, periodEnd])
+  // Tâches attendues pendant la période (échéance dueAt comprise dans [rangeStart, rangeEnd])
   const expectedTasks = nonDeletedTasks.filter((t) => {
     const d = t.dueAt?.slice(0, 10);
-    return Boolean(d && d >= periodStart && d <= periodEnd);
+    return Boolean(d && d >= rangeStart && d <= rangeEnd);
   });
 
   const completedInPeriod = nonDeletedTasks.filter((t) => {
     if (t.status !== 'completed') return false;
     const completedDay = timestampToDoualaISO(t.completedAt) ?? timestampToDoualaISO(t.updatedAt);
-    return completedDay !== null && completedDay >= periodStart && completedDay <= periodEnd;
+    return completedDay !== null && completedDay >= rangeStart && completedDay <= rangeEnd;
   });
 
   const expectedAndCompleted = expectedTasks.filter((t) => t.status === 'completed');
@@ -167,8 +169,8 @@ export function computeReportMetrics(
     const createdDay = timestampToDoualaISO(a.createdAt);
     const dueDay = a.dueAt?.slice(0, 10);
     return (
-      (createdDay !== null && createdDay >= periodStart && createdDay <= periodEnd) ||
-      Boolean(dueDay && dueDay >= periodStart && dueDay <= periodEnd)
+      (createdDay !== null && createdDay >= rangeStart && createdDay <= rangeEnd) ||
+      Boolean(dueDay && dueDay >= rangeStart && dueDay <= rangeEnd)
     );
   });
 

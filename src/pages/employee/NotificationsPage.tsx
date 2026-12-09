@@ -46,7 +46,9 @@ export function NotificationsPage() {
     if (!notif.readAt) {
       await markNotificationRead(notif.id).catch(() => undefined);
     }
-    if (notif.entityType === 'task' && notif.entityId) {
+    if (notif.entityType === 'message' || notif.entityId?.startsWith('dm_')) {
+      navigate(notif.entityId ? `/messagerie?channel=${encodeURIComponent(notif.entityId)}` : '/messagerie');
+    } else if (notif.entityType === 'task' && notif.entityId) {
       navigate(`/taches/${notif.entityId}`);
     } else if (notif.entityType === 'assignment') {
       navigate(notif.type === 'work_submitted' ? '/validations' : '/mes-missions');
@@ -54,6 +56,8 @@ export function NotificationsPage() {
       navigate(profile?.role === 'employee' ? '/mes-missions' : '/toutes-les-missions');
     } else if (notif.entityType === 'report') {
       navigate('/mes-rapports');
+    } else if (notif.entityType === 'account') {
+      navigate('/profil');
     }
   };
 

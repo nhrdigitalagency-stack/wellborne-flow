@@ -1,33 +1,67 @@
-import React, { useEffect, useState, useRef } from 'react';
-import { 
-  Send, 
-  Paperclip, 
-  Users, 
-  MessageSquare, 
-  Search, 
-  Image as ImageIcon, 
-  FileText, 
-  Video, 
-  Download, 
-  Trash2, 
-  CheckCheck,
-  Shield,
-  Briefcase
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
+import {
+  Download,
+  FileText,
+  MessageSquare,
+  Paperclip,
+  Search,
+  Send,
+  Trash2,
+  Users,
+  Video,
 } from 'lucide-react';
+import { UserAvatar } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
-import { sendChatMessage, subscribeChatMessages, fileToChatAttachment } from '../../services/chat/chatService';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '../../services/firebase/config';
-import type { ChatMessage, ChatAttachment, UserPrivate } from '../../types';
+import { useWorkspace } from '../../context/WorkspaceContext';
+import {
+  deleteChatMessage,
+  fileToChatAttachment,
+  getAttachmentsPayloadBytes,
+  MAX_CHAT_ATTACHMENTS_BYTES,
+  MAX_CHAT_ATTACHMENTS_COUNT,
+  sendChatMessage,
+  subscribeChatMessages,
+} from '../../services/chat/chatService';
+import type { ChatAttachment, ChatMessage, UserPublic } from '../../types';
+
+function MessageSenderAvatar({ name, photoURL }: { name: string; photoURL?: string | null }) {
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => {
+    setImgFailed(false);
+  }, [photoURL]);
+
+  if (photoURL && !imgFailed) {
+    return (
+      <img
+        src={photoURL}
+        alt={name || 'Collaborateur'}
+        referrerPolicy="no-referrer"
+        onError={() => setImgFailed(true)}
+        className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0 mt-1"
+      />
+    );
+  }
+
+  return (
+    <div
+      aria-hidden="true"
+      className="w-8 h-8 rounded-full bg-[#EAF2FC] dark:bg-blue-950 text-[#3578C8] font-bold flex items-center justify-center text-xs shrink-0 mt-1"
+    >
+      {(name?.[0] || 'U').toUpperCase()}
+    </div>
+  );
+}
 
 export function MessengerPage() {
-  const { profile } = useAuth();
+  const { profile, emailVerified, tokenReady } = useAuth();
+  const { teamDirectory } = useWorkspace();
   const { showToast } = useToast();
+  const [searchParams, setSearchParams] = useSearchParams();
 
-  const [colleagues, setColleagues] = useState<UserPrivate[]>([]);
   const [selectedChannelId, setSelectedChannelId] = useState<string>('general');
-  const [selectedRecipient, setSelectedRecipient] = useState<UserPrivate | null>(null);
+  const [selectedRecipient, setSelectedRecipient] = useState<UserPublic | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [inputText, setInputText] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
@@ -36,7 +70,40 @@ export function MessengerPage() {
   const [messageSearchQuery, setMessageSearchQuery] = useState('');
   const [sending, setSending] = useState(false);
 
-  const filteredMessages = React.useMemo(() => {
+  const canChat = Boolean(
+    profile?.uid && emailVerified && tokenReady && profile.accountStatus === 'active'
+  );
+
+  const colleagues = useMemo(
+    () =>
+      teamDirectory.filter(
+        (u) => u.accountStatus === 'active' && u.uid !== profile?.uid
+      ),
+    [teamDirectory, profile?.uid]
+  );
+
+  // Synchroniser le canal depuis ?channel= (ex. clic depuis une notification de message direct)
+  const requestedChannel = searchParams.get('channel');
+  useEffect(() => {
+    if (!requestedChannel) return;
+    if (requestedChannel === 'general') {
+      setSelectedChannelId('general');
+      setSelectedRecipient(null);
+      return;
+    }
+    if (requestedChannel.startsWith('dm_') && profile?.uid) {
+      const match = colleagues.find((c) => {
+        const sortedIds = [profile.uid, c.uid].sort();
+        return `dm_${sortedIds[0]}_${sortedIds[1]}` === requestedChannel;
+      });
+      if (match) {
+        setSelectedRecipient(match);
+        setSelectedChannelId(requestedChannel);
+      }
+    }
+  }, [requestedChannel, colleagues, profile?.uid]);
+
+  const filteredMessages = useMemo(() => {
     if (!messageSearchQuery.trim()) return messages;
     const q = messageSearchQuery.toLowerCase();
     return messages.filter((msg) => {
@@ -51,71 +118,83 @@ export function MessengerPage() {
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  // Charger les collaborateurs de l'entreprise
-  useEffect(() => {
-    async function loadColleagues() {
-      try {
-        const q = query(collection(db, 'users'), where('accountStatus', '==', 'active'));
-        const snap = await getDocs(q);
-        const list = snap.docs.map((d) => d.data() as UserPrivate);
-        // Exclure l'utilisateur actuel
-        setColleagues(list.filter((c) => c.uid !== profile?.uid));
-      } catch (err) {
-        console.error('Erreur chargement collaborateurs:', err);
-      }
-    }
-    if (profile?.uid) {
-      loadColleagues();
-    }
-  }, [profile?.uid]);
-
   // S'abonner aux messages du canal sélectionné
   useEffect(() => {
+    if (!profile?.uid || !emailVerified || !tokenReady || profile.accountStatus !== 'active') {
+      return;
+    }
     const unsubscribe = subscribeChatMessages(
       selectedChannelId,
+      profile.uid,
       (data) => setMessages(data),
-      (err) => {
-        console.error('Erreur flux chat:', err);
+      () => {
+        showToast('Impossible de charger les messages de ce canal.', 'error');
       }
     );
     return () => unsubscribe();
-  }, [selectedChannelId]);
+  }, [selectedChannelId, profile?.uid, profile?.accountStatus, emailVerified, tokenReady, showToast]);
 
   // Auto-scroll vers le bas
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages]);
 
-  // Sélectionner un canal ou un DM
   const handleSelectGeneral = () => {
     setSelectedChannelId('general');
     setSelectedRecipient(null);
+    if (searchParams.has('channel')) {
+      setSearchParams({}, { replace: true });
+    }
   };
 
-  const handleSelectDirectMessage = (colleague: UserPrivate) => {
-    if (!profile) return;
+  const handleSelectDirectMessage = (colleague: UserPublic) => {
+    if (!profile || colleague.uid === profile.uid) return;
     setSelectedRecipient(colleague);
-    // Créer un ID de canal unique et trié entre les deux UIDs
     const sortedIds = [profile.uid, colleague.uid].sort();
     const dmChannelId = `dm_${sortedIds[0]}_${sortedIds[1]}`;
     setSelectedChannelId(dmChannelId);
+    setSearchParams({ channel: dmChannelId }, { replace: true });
   };
 
-  // Gestion des fichiers joints
   const handleFileAttach = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (!files || files.length === 0) return;
     setUploadingFile(true);
     try {
+      if (attachments.length + files.length > MAX_CHAT_ATTACHMENTS_COUNT) {
+        showToast(
+          `Vous pouvez joindre au maximum ${MAX_CHAT_ATTACHMENTS_COUNT} fichiers par message.`,
+          'error'
+        );
+        return;
+      }
+
       const newAtts: ChatAttachment[] = [];
+      let runningBytes = getAttachmentsPayloadBytes(attachments);
+
       for (let i = 0; i < files.length; i++) {
-        const att = await fileToChatAttachment(files[i]);
+        const file = files[i];
+        if (runningBytes + file.size > MAX_CHAT_ATTACHMENTS_BYTES) {
+          showToast(
+            `Le total des fichiers joints ne peut pas dépasser 650 Ko par message (« ${file.name} » ignoré).`,
+            'error'
+          );
+          continue;
+        }
+        const att = await fileToChatAttachment(file);
+        runningBytes += file.size;
         newAtts.push(att);
       }
-      setAttachments((prev) => [...prev, ...newAtts]);
-      showToast(`${newAtts.length} fichier(s) joint(s).`);
-    } catch {
-      showToast('Erreur lors du chargement des fichiers.', 'error');
+
+      if (newAtts.length > 0) {
+        setAttachments((prev) => [...prev, ...newAtts]);
+        showToast(`${newAtts.length} fichier(s) joint(s).`);
+      }
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur lors du chargement des fichiers.',
+        'error'
+      );
     } finally {
       setUploadingFile(false);
       e.target.value = '';
@@ -126,10 +205,25 @@ export function MessengerPage() {
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
-  // Envoyer le message
+  const handleDeleteMessage = async (messageId: string) => {
+    try {
+      await deleteChatMessage(messageId);
+      showToast('Message supprimé.');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Impossible de supprimer ce message.',
+        'error'
+      );
+    }
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!profile) return;
+    if (!emailVerified || !tokenReady || profile.accountStatus !== 'active') {
+      showToast('Votre session doit être active et vérifiée pour envoyer un message.', 'error');
+      return;
+    }
     if ((!inputText.trim() && attachments.length === 0) || sending) return;
 
     setSending(true);
@@ -142,8 +236,11 @@ export function MessengerPage() {
       });
       setInputText('');
       setAttachments([]);
-    } catch (err: any) {
-      showToast(err.message || 'Erreur lors de l’envoi du message.', 'error');
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur lors de l’envoi du message.',
+        'error'
+      );
     } finally {
       setSending(false);
     }
@@ -163,12 +260,11 @@ export function MessengerPage() {
           Messagerie Interne WELLBORNEFLOW
         </h1>
         <p className="text-sm text-[#667085] dark:text-slate-400 mt-1">
-          Discutez en temps réel avec vos collaborateurs, échangez des directives et partagez des fichiers de tous types.
+          Discutez en temps réel avec vos collaborateurs, échangez des directives et partagez des fichiers de tous types (jusqu’à 650 Ko par envoi).
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-6 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-800 rounded-xl shadow-xs overflow-hidden min-h-[640px]">
-        
         {/* Sidebar des canaux & collègues */}
         <div className="lg:col-span-1 border-r border-slate-200 dark:border-slate-800 flex flex-col bg-slate-50/50 dark:bg-[#0E1626]">
           <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
@@ -189,6 +285,7 @@ export function MessengerPage() {
               Canaux d'entreprise
             </p>
             <button
+              type="button"
               onClick={handleSelectGeneral}
               className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
                 selectedChannelId === 'general'
@@ -209,45 +306,46 @@ export function MessengerPage() {
               Messages Directs ({filteredColleagues.length})
             </p>
 
-            {filteredColleagues.map((colleague) => {
-              const isSelected = selectedRecipient?.uid === colleague.uid;
-              return (
-                <button
-                  key={colleague.uid}
-                  onClick={() => handleSelectDirectMessage(colleague)}
-                  className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
-                    isSelected
-                      ? 'bg-[#3578C8] text-white shadow-xs'
-                      : 'text-[#172D4D] dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <div className="relative shrink-0">
-                    {colleague.photoURL ? (
-                      <img
-                        src={colleague.photoURL}
-                        alt={`${colleague.firstName} ${colleague.lastName}`}
-                        className="w-8 h-8 rounded-full object-cover border border-slate-300 dark:border-slate-600"
+            {filteredColleagues.length === 0 ? (
+              <p className="px-3 py-2 text-xs text-slate-400">
+                Aucun autre collaborateur actif trouvé.
+              </p>
+            ) : (
+              filteredColleagues.map((colleague) => {
+                const isSelected = selectedRecipient?.uid === colleague.uid;
+                return (
+                  <button
+                    key={colleague.uid}
+                    type="button"
+                    onClick={() => handleSelectDirectMessage(colleague)}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-[#3578C8] text-white shadow-xs'
+                        : 'text-[#172D4D] dark:text-slate-200 hover:bg-slate-200/60 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <div className="relative shrink-0">
+                      <UserAvatar
+                        firstName={colleague.firstName}
+                        lastName={colleague.lastName}
+                        photoURL={colleague.photoURL}
+                        size="sm"
                       />
-                    ) : (
-                      <div className="w-8 h-8 rounded-full bg-[#EAF2FC] dark:bg-blue-950 text-[#3578C8] dark:text-blue-300 font-bold flex items-center justify-center text-xs">
-                        {colleague.firstName[0]}
-                        {colleague.lastName[0]}
-                      </div>
-                    )}
-                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-white dark:border-[#0E1626] rounded-full" />
-                  </div>
+                      <span className="absolute bottom-0 right-0 w-2.5 h-2.5 bg-emerald-500 border-2 border-white dark:border-[#0E1626] rounded-full" />
+                    </div>
 
-                  <div className="text-left truncate flex-1">
-                    <p className="font-semibold truncate">
-                      {colleague.firstName} {colleague.lastName}
-                    </p>
-                    <p className={`text-[10px] truncate ${isSelected ? 'text-blue-100' : 'text-slate-400'}`}>
-                      {colleague.position || colleague.department || colleague.role}
-                    </p>
-                  </div>
-                </button>
-              );
-            })}
+                    <div className="text-left truncate flex-1">
+                      <p className="font-semibold truncate">
+                        {colleague.firstName} {colleague.lastName}
+                      </p>
+                      <p className={`text-[10px] truncate ${isSelected ? 'text-blue-100' : 'text-slate-400'}`}>
+                        {colleague.position || colleague.department || colleague.role}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })
+            )}
           </div>
         </div>
 
@@ -258,19 +356,13 @@ export function MessengerPage() {
             <div className="flex items-center gap-3">
               {selectedRecipient ? (
                 <>
-                  <div className="relative">
-                    {selectedRecipient.photoURL ? (
-                      <img
-                        src={selectedRecipient.photoURL}
-                        alt=""
-                        className="w-10 h-10 rounded-full object-cover border border-slate-200 dark:border-slate-700"
-                      />
-                    ) : (
-                      <div className="w-10 h-10 rounded-full bg-[#EAF2FC] dark:bg-blue-950 text-[#3578C8] font-bold flex items-center justify-center text-sm">
-                        {selectedRecipient.firstName[0]}
-                        {selectedRecipient.lastName[0]}
-                      </div>
-                    )}
+                  <div className="relative shrink-0">
+                    <UserAvatar
+                      firstName={selectedRecipient.firstName}
+                      lastName={selectedRecipient.lastName}
+                      photoURL={selectedRecipient.photoURL}
+                      size="md"
+                    />
                     <span className="absolute bottom-0 right-0 w-3 h-3 bg-emerald-500 border-2 border-white dark:border-[#111C2E] rounded-full" />
                   </div>
                   <div>
@@ -278,7 +370,7 @@ export function MessengerPage() {
                       {selectedRecipient.firstName} {selectedRecipient.lastName}
                     </h2>
                     <p className="text-xs text-[#667085] dark:text-slate-400">
-                      {selectedRecipient.position || selectedRecipient.department || 'Collaborateur'} • En ligne
+                      {selectedRecipient.position || selectedRecipient.department || 'Collaborateur'} • Discussion directe
                     </p>
                   </div>
                 </>
@@ -311,7 +403,7 @@ export function MessengerPage() {
             <Search className="w-4 h-4 text-slate-400 shrink-0" />
             <input
               type="text"
-              placeholder="Rechercher dans les messages ou fichiers joints (ex: pdf, image, nom...)"
+              placeholder="Rechercher dans les messages ou fichiers joints (ex: pdf, image, json, nom...)"
               value={messageSearchQuery}
               onChange={(e) => setMessageSearchQuery(e.target.value)}
               className="w-full text-xs bg-transparent border-none text-[#172D4D] dark:text-slate-100 placeholder-slate-400 focus:outline-none"
@@ -342,6 +434,7 @@ export function MessengerPage() {
             ) : (
               filteredMessages.map((msg) => {
                 const isMe = msg.senderId === profile?.uid;
+                const canDelete = isMe || profile?.role === 'admin';
                 const timeStr = msg.createdAt?.toDate
                   ? msg.createdAt.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
                   : 'À l’instant';
@@ -351,17 +444,10 @@ export function MessengerPage() {
                     key={msg.id}
                     className={`flex items-start gap-3 ${isMe ? 'flex-row-reverse' : 'flex-row'}`}
                   >
-                    {msg.senderPhotoURL ? (
-                      <img
-                        src={msg.senderPhotoURL}
-                        alt=""
-                        className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-700 shrink-0 mt-1"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 rounded-full bg-[#EAF2FC] dark:bg-blue-950 text-[#3578C8] font-bold flex items-center justify-center text-xs shrink-0 mt-1">
-                        {msg.senderName?.[0] || 'U'}
-                      </div>
-                    )}
+                    <MessageSenderAvatar
+                      name={msg.senderName}
+                      photoURL={msg.senderPhotoURL}
+                    />
 
                     <div className={`max-w-[75%] space-y-1.5 ${isMe ? 'items-end' : 'items-start'}`}>
                       <div className={`flex items-center gap-2 text-[11px] ${isMe ? 'justify-end' : 'justify-start'}`}>
@@ -369,6 +455,17 @@ export function MessengerPage() {
                           {isMe ? 'Moi' : msg.senderName}
                         </span>
                         <span className="text-slate-400">{timeStr}</span>
+                        {canDelete && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteMessage(msg.id)}
+                            title="Supprimer ce message"
+                            aria-label="Supprimer ce message"
+                            className="text-slate-400 hover:text-red-500 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        )}
                       </div>
 
                       <div
@@ -400,7 +497,7 @@ export function MessengerPage() {
                                     {isImg ? (
                                       <img
                                         src={att.url}
-                                        alt=""
+                                        alt={att.name}
                                         className="w-9 h-9 object-cover rounded border border-white/20 shrink-0"
                                       />
                                     ) : isVid ? (
@@ -455,7 +552,8 @@ export function MessengerPage() {
                   <button
                     type="button"
                     onClick={() => handleRemoveAttachment(att.id)}
-                    className="text-slate-400 hover:text-red-500 transition-colors"
+                    aria-label={`Retirer ${att.name}`}
+                    className="text-slate-400 hover:text-red-500 transition-colors cursor-pointer"
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
@@ -466,7 +564,10 @@ export function MessengerPage() {
 
           {/* Barre de saisie */}
           <form onSubmit={handleSendMessage} className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center gap-3 bg-white dark:bg-[#111C2E]">
-            <label className={`p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#17243B] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors shrink-0 ${uploadingFile ? 'opacity-50 pointer-events-none' : ''}`} title="Joindre des fichiers (images, vidéos, JSONs, documents...)">
+            <label
+              className={`p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#17243B] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors shrink-0 ${uploadingFile ? 'opacity-50 pointer-events-none' : ''}`}
+              title="Joindre des fichiers (images, vidéos, JSONs, documents — max 650 Ko)"
+            >
               <Paperclip className="w-4 h-4" />
               <input
                 type="file"
@@ -487,15 +588,14 @@ export function MessengerPage() {
 
             <button
               type="submit"
-              disabled={sending || (!inputText.trim() && attachments.length === 0)}
-              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#3578C8] hover:bg-[#2b64a8] text-white text-xs font-semibold rounded-xl shadow-xs transition-colors disabled:opacity-50 disabled:cursor-pointer shrink-0"
+              disabled={!canChat || sending || (!inputText.trim() && attachments.length === 0)}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-[#3578C8] hover:bg-[#2b64a8] text-white text-xs font-semibold rounded-xl shadow-xs transition-colors disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
               <Send className="w-4 h-4" />
               <span>Envoyer</span>
             </button>
           </form>
         </div>
-
       </div>
     </div>
   );

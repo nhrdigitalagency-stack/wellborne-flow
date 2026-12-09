@@ -12,6 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  ChatAttachment,
   Mission,
   MissionAssignment,
   TaskPriority,
@@ -34,6 +35,32 @@ export interface CreateMissionInput {
   category: string;
   checklistTemplate: string[];
   assignees: UserPublic[];
+  attachments?: ChatAttachment[];
+}
+
+function normalizeMissionAttachments(attachments?: ChatAttachment[]) {
+  const list = attachments || [];
+  if (list.length > 10) {
+    throw new Error('Maximum 10 pièces jointes autorisées par mission.');
+  }
+  const totalSize = list.reduce((s, a) => s + (a.size || 0), 0);
+  if (totalSize > 650 * 1024) {
+    throw new Error('La taille cumulée des fichiers joints dépasse la limite de 650 Ko.');
+  }
+  return list.map((att, idx) => {
+    if (!att.url || att.url.length > 950000) {
+      throw new Error(
+        `Le fichier « ${att.name || 'joint'} » dépasse la taille encodée maximale autorisée.`
+      );
+    }
+    return {
+      id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
+      name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
+      url: att.url,
+      type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
+      size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
+    };
+  });
 }
 
 /**
@@ -55,6 +82,7 @@ export async function createAndPublishMission(
     .map((s) => sanitizeText(s, 200))
     .filter((s) => s.length > 0)
     .slice(0, 30);
+  const normalizedAttachments = normalizeMissionAttachments(input.attachments);
 
   const uniqueAssignees = Array.from(new Map(input.assignees.map((u) => [u.uid, u])).values()).slice(0, 50);
   const assignedIds = uniqueAssignees.map((u) => u.uid);
@@ -77,6 +105,7 @@ export async function createAndPublishMission(
       category: sanitizeText(input.category || 'Opérations', 80),
       checklistTemplate: cleanSteps,
       assignedEmployeeIds: assignedIds,
+      attachments: normalizedAttachments,
       createdAt: now,
       updatedAt: now,
     });
@@ -217,6 +246,16 @@ export async function acceptMissionAssignment(
           completedSubtaskCount: 0,
           completedAt: null,
           deletedAt: null,
+          attachments: (missionData.attachments || [])
+            .slice(0, 10)
+            .filter((att) => Boolean(att.url && att.url.length <= 950000))
+            .map((att, idx) => ({
+              id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
+              name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
+              url: att.url,
+              type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
+              size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
+            })),
           createdAt: now,
           updatedAt: now,
         });

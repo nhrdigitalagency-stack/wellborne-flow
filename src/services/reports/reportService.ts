@@ -16,7 +16,7 @@ export async function saveReportSnapshot(
   actor: UserPrivate,
   params: {
     type: 'individual' | 'collective';
-    periodKind: 'weekly' | 'monthly' | 'custom';
+    periodKind: 'daily' | 'weekly' | 'monthly' | 'custom';
     employeeId?: string | null;
     employeeName?: string | null;
     periodStart: string;

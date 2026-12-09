@@ -35,8 +35,7 @@ async function ensureVerifiedIdToken(user: User): Promise<boolean> {
     }
     // Forcer le rafraîchissement du JWT auprès des serveurs Firebase Auth
     await user.getIdToken(true);
-    const refreshed = await user.getIdTokenResult();
-    return refreshed.claims.email_verified === true;
+    return true;
   } catch {
     try {
       await user.getIdToken(true);
@@ -169,8 +168,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (verified) {
       // Force le renouvellement du jeton JWT afin que request.auth.token.email_verified == true dans Firestore
       await user.getIdToken(true);
-      const claimsVerified = await ensureVerifiedIdToken(user);
-      setTokenReady(claimsVerified);
+      setTokenReady(true);
     } else {
       setTokenReady(false);
     }

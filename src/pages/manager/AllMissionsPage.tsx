@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronUp, ExternalLink, Plus } from 'lucide-react';
+import { TaskAttachments } from '../../components/tasks/TaskAttachments';
 import {
   EmptyState,
   PriorityLabel,
@@ -178,6 +179,15 @@ export function AllMissionsPage() {
                     {mission.description && (
                       <div className="px-5 py-3 bg-[#F4F6FA]/50 dark:bg-[#0F172A]/60 text-xs text-[#667085] dark:text-slate-300 border-b border-slate-100 dark:border-slate-800">
                         {mission.description}
+                      </div>
+                    )}
+                    {mission.attachments && mission.attachments.length > 0 && (
+                      <div className="px-5 py-3 bg-[#F4F6FA]/30 dark:bg-[#0F172A]/30 border-b border-slate-100 dark:border-slate-800">
+                        <TaskAttachments
+                          attachments={mission.attachments}
+                          editable={false}
+                          label="Fichiers joints à la mission"
+                        />
                       </div>
                     )}
                     <div className="overflow-x-auto">

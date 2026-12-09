@@ -211,7 +211,7 @@ export function TaskDetailPage() {
     if (!canEdit) return;
     setSaving(true);
     try {
-      await updatePersonalTaskDetails(profile, task, { attachments: nextAtts } as any);
+      await updatePersonalTaskDetails(profile, task, { attachments: nextAtts });
       showToast('Pièces jointes mises à jour.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erreur mise à jour pièces jointes', 'error');
@@ -371,7 +371,7 @@ export function TaskDetailPage() {
                 Publier dans l’espace commun
               </button>
             )}
-            {isMissionTask && task.status !== 'submitted' && task.status !== 'completed' && (
+            {isMissionTask && !isTerminal && task.status !== 'submitted' && (
               <button
                 type="button"
                 onClick={() => setSubmitModalOpen(true)}
@@ -381,7 +381,7 @@ export function TaskDetailPage() {
                 Soumettre pour validation
               </button>
             )}
-            {!isMissionTask && task.status !== 'completed' && (
+            {!isMissionTask && !isTerminal && (
               <button
                 type="button"
                 onClick={() => handleStatusChange('completed')}
@@ -680,14 +680,29 @@ export function TaskDetailPage() {
                 <select
                   id="status-select"
                   value={task.status}
-                  disabled={saving}
+                  disabled={saving || (!isAdmin && (isTerminal || task.status === 'submitted'))}
                   onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
-                  className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#0F172A] text-[#172D4D] dark:text-slate-100"
+                  className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#0F172A] text-[#172D4D] dark:text-slate-100 disabled:opacity-60"
                 >
                   <option value="todo">À faire</option>
                   <option value="in_progress">En cours</option>
                   <option value="blocked">En attente / bloquée</option>
-                  {!isMissionTask && <option value="completed">Terminée</option>}
+                  <option value="submitted" disabled>
+                    Soumise pour validation
+                  </option>
+                  <option value="changes_requested" disabled>
+                    Corrections demandées
+                  </option>
+                  {!isMissionTask ? (
+                    <option value="completed">Terminée</option>
+                  ) : (
+                    <option value="completed" disabled>
+                      Terminée
+                    </option>
+                  )}
+                  <option value="cancelled" disabled={!isAdmin}>
+                    Annulée
+                  </option>
                 </select>
 
                 {!editingDates ? (

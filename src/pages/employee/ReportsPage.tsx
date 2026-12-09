@@ -72,6 +72,12 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
   const [csvDelimiter, setCsvDelimiter] = useState<CsvDelimiter>(';');
   const csvMenuRef = useRef<HTMLDivElement>(null);
 
+  const safeStart = periodStart || initialRange.start;
+  const safeEnd = periodEnd || safeStart;
+  const datesInverted = safeStart > safeEnd;
+  const effectiveStart = datesInverted ? safeEnd : safeStart;
+  const effectiveEnd = datesInverted ? safeStart : safeEnd;
+
   useEffect(() => {
     if (!csvMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
@@ -137,8 +143,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
   }, [scope, canSeeCollective, managedAssignments, myAssignments, effectiveEmployeeId, profile?.uid]);
 
   const { totals, completionRate } = useMemo(
-    () => computeReportMetrics(reportTasks, reportAssignments, periodStart, periodEnd),
-    [reportTasks, reportAssignments, periodStart, periodEnd]
+    () => computeReportMetrics(reportTasks, reportAssignments, effectiveStart, effectiveEnd),
+    [reportTasks, reportAssignments, effectiveStart, effectiveEnd]
   );
 
   const employeeBreakdown = useMemo(() => {
@@ -149,7 +155,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
       .map((u) => {
         const empTasks = allAccessibleTasks.filter((t) => t.ownerId === u.uid && !t.deletedAt);
         const empAssigns = managedAssignments.filter((a) => a.employeeId === u.uid);
-        const metrics = computeReportMetrics(empTasks, empAssigns, periodStart, periodEnd, todayISO);
+        const metrics = computeReportMetrics(empTasks, empAssigns, effectiveStart, effectiveEnd, todayISO);
         return {
           uid: u.uid,
           name: `${u.firstName} ${u.lastName}`,
@@ -166,7 +172,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
           completionRate: metrics.completionRate,
         };
       });
-  }, [scope, canSeeCollective, teamDirectory, allAccessibleTasks, managedAssignments, periodStart, periodEnd]);
+  }, [scope, canSeeCollective, teamDirectory, allAccessibleTasks, managedAssignments, effectiveStart, effectiveEnd]);
 
   const reportTitle =
     scope === 'collective'
@@ -184,7 +190,9 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
       await saveReportSnapshot(profile, {
         type: scope,
         periodKind:
-          preset === 'prev_week' || preset === 'current_week'
+          preset === 'today'
+            ? 'daily'
+            : preset === 'prev_week' || preset === 'current_week'
             ? 'weekly'
             : preset === 'current_month'
             ? 'monthly'
@@ -196,8 +204,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
               ? `${targetEmployee.firstName} ${targetEmployee.lastName}`
               : `${profile.firstName} ${profile.lastName}`
             : null,
-        periodStart,
-        periodEnd,
+        periodStart: effectiveStart,
+        periodEnd: effectiveEnd,
         totals,
         completionRate,
       });
@@ -215,7 +223,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
       .filter((t) => {
         if (t.deletedAt || t.status === 'cancelled') return false;
         const dueDay = t.dueAt?.slice(0, 10) || '';
-        return dueDay >= periodStart && dueDay <= periodEnd;
+        return dueDay >= effectiveStart && dueDay <= effectiveEnd;
       })
       .map((t) => ({
         title: t.title,
@@ -228,7 +236,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
       }))
       .sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.dueAt.localeCompare(b.dueAt))
       .slice(0, 15);
-  }, [reportTasks, periodStart, periodEnd]);
+  }, [reportTasks, effectiveStart, effectiveEnd]);
 
   const handleExportPDF = () => {
     setExportingPdf(true);
@@ -236,8 +244,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
       const filename = exportReportToPDF(
         reportTitle,
         scope === 'collective' ? 'Synthèse générale de l’équipe' : 'Bilan individuel de performance',
-        periodStart,
-        periodEnd,
+        effectiveStart,
+        effectiveEnd,
         totals,
         completionRate,
         employeeBreakdown,
@@ -295,9 +303,9 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         const plannedDay = t.plannedDate?.slice(0, 10) || '';
         const createdDay = timestampToDoualaISO(t.createdAt) || '';
         return (
-          (dueDay >= periodStart && dueDay <= periodEnd) ||
-          (plannedDay >= periodStart && plannedDay <= periodEnd) ||
-          (createdDay >= periodStart && createdDay <= periodEnd)
+          (dueDay >= effectiveStart && dueDay <= effectiveEnd) ||
+          (plannedDay >= effectiveStart && plannedDay <= effectiveEnd) ||
+          (createdDay >= effectiveStart && createdDay <= effectiveEnd)
         );
       })
       .map((t) => ({
@@ -315,7 +323,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         overdue: isTaskOverdue(t.dueAt, t.status, todayISO),
       }))
       .sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.dueAt.localeCompare(b.dueAt));
-  }, [reportTasks, periodStart, periodEnd, taskLabelMap]);
+  }, [reportTasks, effectiveStart, effectiveEnd, taskLabelMap]);
 
   const periodMissionsForCsv = useMemo<ReportCsvMissionRow[]>(() => {
     return reportAssignments
@@ -323,8 +331,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         const createdDay = timestampToDoualaISO(a.createdAt) || '';
         const dueDay = a.dueAt?.slice(0, 10) || '';
         return (
-          (createdDay >= periodStart && createdDay <= periodEnd) ||
-          (dueDay >= periodStart && dueDay <= periodEnd)
+          (createdDay >= effectiveStart && createdDay <= effectiveEnd) ||
+          (dueDay >= effectiveStart && dueDay <= effectiveEnd)
         );
       })
       .map((a) => ({
@@ -338,14 +346,14 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         progress: a.progress,
       }))
       .sort((a, b) => a.dueAt.localeCompare(b.dueAt));
-  }, [reportAssignments, periodStart, periodEnd]);
+  }, [reportAssignments, effectiveStart, effectiveEnd]);
 
   const handleExportCSV = (dataset: ReportCsvDataset = 'complete') => {
     try {
       const filename = exportReportToCSV(
         reportTitle,
-        periodStart,
-        periodEnd,
+        effectiveStart,
+        effectiveEnd,
         totals,
         completionRate,
         employeeBreakdown,
@@ -427,7 +435,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
             <h1 className="text-xl font-bold font-display text-[#172D4D] mt-0.5">{reportTitle}</h1>
           </div>
           <p className="text-xs font-mono-num text-[#667085]">
-            Période : {formatDateFR(periodStart)} au {formatDateFR(periodEnd)} (Africa/Douala)
+            Période : {formatDateFR(effectiveStart)} au {formatDateFR(effectiveEnd)} (Africa/Douala)
           </p>
         </div>
       </div>
@@ -439,7 +447,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
             {reportTitle}
           </h1>
           <p className="text-sm text-[#667085] dark:text-slate-400 mt-0.5">
-            Période : {formatDateFR(periodStart)} au {formatDateFR(periodEnd)} (Africa/Douala)
+            Période : {formatDateFR(effectiveStart)} au {formatDateFR(effectiveEnd)} (Africa/Douala)
+            {datesInverted && ' · Bornes réordonnées automatiquement'}
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -825,6 +834,16 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
                 <div>
                   <span className="font-semibold text-[#172D4D] dark:text-slate-100">
                     {r.type === 'collective' ? 'Rapport collectif' : `Individuel · ${r.employeeName || ''}`}
+                  </span>
+                  <span className="text-[#3578C8] dark:text-blue-400 font-medium">
+                    {' '}·{' '}
+                    {r.periodKind === 'daily'
+                      ? 'Journalier'
+                      : r.periodKind === 'weekly'
+                      ? 'Hebdomadaire'
+                      : r.periodKind === 'monthly'
+                      ? 'Mensuel'
+                      : 'Personnalisé'}
                   </span>
                   <span className="text-[#667085] dark:text-slate-400">
                     {' '}· Du {formatDateFR(r.periodStart)} au {formatDateFR(r.periodEnd)}

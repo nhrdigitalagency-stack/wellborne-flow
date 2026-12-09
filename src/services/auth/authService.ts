@@ -152,6 +152,7 @@ export async function ensureUserDocuments(
 
     if (existingSnap.exists()) {
       const data = existingSnap.data() as UserPrivate;
+      const effectiveEmailVerified = Boolean(firebaseUser.emailVerified || data.emailVerified);
       if (firebaseUser.emailVerified && !data.emailVerified) {
         try {
           await updateDoc(userRef, {
@@ -173,7 +174,7 @@ export async function ensureUserDocuments(
             position: data.position || '',
             department: data.department || '',
             accountStatus: data.accountStatus,
-            photoURL: data.photoURL || '',
+            photoURL: sanitizeText(data.photoURL || '', 500),
             workspaceVisibility: 'company',
             updatedAt: serverTimestamp(),
           });
@@ -181,7 +182,10 @@ export async function ensureUserDocuments(
       } catch {
         // Non bloquant si déjà créé en parallèle
       }
-      return data;
+      return {
+        ...data,
+        emailVerified: effectiveEmailVerified,
+      };
     }
 
     // Lire organizationSettings/global pour savoir si l'activation manuelle est exigée

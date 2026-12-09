@@ -79,6 +79,9 @@ export function UserAvatar({
   size?: 'sm' | 'md' | 'lg';
 }) {
   const [imgFailed, setImgFailed] = React.useState(false);
+  React.useEffect(() => {
+    setImgFailed(false);
+  }, [photoURL]);
   const initials = `${(firstName || 'U').charAt(0)}${(lastName || '').charAt(0)}`.toUpperCase();
   const dims =
     size === 'sm'

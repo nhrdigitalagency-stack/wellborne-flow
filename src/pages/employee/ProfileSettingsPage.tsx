@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Loader2, Moon, Save, Shield, Sun } from 'lucide-react';
 import { UserAvatar } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
@@ -31,6 +31,24 @@ export function ProfileSettingsPage({ initialTab = 'profile' }: { initialTab?: '
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [pwSaving, setPwSaving] = useState(false);
+
+  useEffect(() => {
+    if (!profile) return;
+    setFirstName(profile.firstName || '');
+    setLastName(profile.lastName || '');
+    setPosition(profile.position || '');
+    setDepartment(profile.department || '');
+    setPhotoURL(profile.photoURL || '');
+    setPrefs(profile.notificationPreferences || DEFAULT_NOTIFICATION_PREFS);
+  }, [
+    profile?.uid,
+    profile?.firstName,
+    profile?.lastName,
+    profile?.position,
+    profile?.department,
+    profile?.photoURL,
+    profile?.notificationPreferences,
+  ]);
 
   if (!profile) return null;
 
