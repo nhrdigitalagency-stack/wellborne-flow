@@ -33,6 +33,84 @@ export function PriorityLabel({ priority }: { priority: TaskPriority }) {
   );
 }
 
+export function PaymentStatusBadge({
+  paymentStatus,
+  archived = false,
+}: {
+  paymentStatus?: 'settled' | 'unsettled' | null;
+  archived?: boolean;
+}) {
+  if (paymentStatus === 'settled') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+        Déjà payé / soldé
+      </span>
+    );
+  }
+
+  if (paymentStatus === 'unsettled') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+        Non soldé
+      </span>
+    );
+  }
+
+  if (archived) {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-500" />
+        Non soldé
+      </span>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-normal rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+      En attente clôture
+    </span>
+  );
+}
+
+export function ValidationProgressBadge({
+  status,
+  hasFirstValidation = false,
+  hasSecondValidation = false,
+}: {
+  status: TaskStatus;
+  hasFirstValidation?: boolean;
+  hasSecondValidation?: boolean;
+}) {
+  if (status === 'completed' || hasSecondValidation) {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-[#16A36A]/10 text-[#16A36A] dark:text-emerald-300 border border-[#16A36A]/30 whitespace-nowrap">
+        2/2 Validée
+      </span>
+    );
+  }
+  if (status === 'submitted' || hasFirstValidation) {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-bold rounded-md bg-blue-50 dark:bg-blue-950/40 text-[#3578C8] dark:text-blue-300 border border-blue-200 dark:border-blue-800 whitespace-nowrap">
+        1/2 Validée (Attente Admin)
+      </span>
+    );
+  }
+  if (status === 'changes_requested') {
+    return (
+      <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold rounded-md bg-red-50 dark:bg-red-950/40 text-[#DC4545] dark:text-red-300 border border-red-200 dark:border-red-800 whitespace-nowrap">
+        Corrections demandées
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-normal rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 border border-slate-200 dark:border-slate-700 whitespace-nowrap">
+      0/2 En cours
+    </span>
+  );
+}
+
 export function ProgressBar({
   value,
   overdue = false,

@@ -41,7 +41,11 @@ import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
 import { useToast } from '../../context/ToastContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import { updatePersonalTaskDetails } from '../../services/tasks/taskService';
+import { submitMissionWork } from '../../services/missions/missionService';
+import {
+  submitTaskFirstValidation,
+  updatePersonalTaskDetails,
+} from '../../services/tasks/taskService';
 import type { Task } from '../../types';
 import {
   DashboardPresetId,
@@ -150,21 +154,37 @@ export function EmployeeDashboardPage() {
     }
   };
 
-  const handleQuickCompleteTask = async (task: Task) => {
-    if (!profile || task.source !== 'personal') return;
+  const handleQuickValidateTask = async (task: Task) => {
+    if (!profile) return;
     setBusyTaskId(task.id);
     try {
-      await updatePersonalTaskDetails(profile, task, {
-        status: 'completed',
-        progress: 100,
-      });
-      showToast(`Tâche « ${task.title} » clôturée.`, 'success');
-    } catch {
-      showToast('Impossible de clôturer cette tâche pour le moment.', 'error');
+      if (task.source === 'mission' && task.assignmentId) {
+        await submitMissionWork(
+          profile,
+          task.assignmentId,
+          task.id,
+          task.progress,
+          '1ère validation rapide soumise depuis le tableau de bord'
+        );
+      } else {
+        await submitTaskFirstValidation(
+          profile,
+          task,
+          '1ère validation rapide soumise depuis le tableau de bord'
+        );
+      }
+      showToast(
+        `Tâche « ${task.title} » validée (1/2) et transmise pour 2ème validation administrative.`,
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Impossible de valider cette tâche.', 'error');
     } finally {
       setBusyTaskId(null);
     }
   };
+
+  const handleQuickCompleteTask = handleQuickValidateTask;
 
   const stats = useMemo(() => {
     const active = myTasks.filter((t) => t.status !== 'cancelled');

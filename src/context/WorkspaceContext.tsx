@@ -7,7 +7,10 @@ import {
   subscribeManagedMissions,
   subscribeMyAssignments,
 } from '../services/missions/missionService';
-import { subscribeUserNotifications } from '../services/notifications/notificationService';
+import {
+  runUnsettledTasks21hNotificationCycle,
+  subscribeUserNotifications,
+} from '../services/notifications/notificationService';
 import { subscribeSavedReports } from '../services/reports/reportService';
 import { subscribeTaskLabels } from '../services/tasks/labelService';
 import { subscribeMyTasks, subscribePublishedTasks } from '../services/tasks/taskService';
@@ -21,6 +24,7 @@ import type {
   TaskLabel,
   UserPublic,
 } from '../types';
+import { getCurrentTimeDouala, getTodayDoualaISO, isAfterOrEqualLocalTime } from '../utils/dateUtils';
 import { useAuth } from './AuthContext';
 
 interface WorkspaceContextValue {
@@ -55,8 +59,15 @@ function isPermissionDeniedError(error: unknown): boolean {
 }
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
-  const { firebaseUser, emailVerified, tokenReady, profile, isBootstrapAdmin, refreshAuthUser } =
-    useAuth();
+  const {
+    firebaseUser,
+    emailVerified,
+    tokenReady,
+    profile,
+    isBootstrapAdmin,
+    orgSettings,
+    refreshAuthUser,
+  } = useAuth();
 
   const [myTasks, setMyTasks] = useState<Task[]>([]);
   const [publishedTasks, setPublishedTasks] = useState<Task[]>([]);
@@ -257,10 +268,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     );
 
     if (isManagerOrAdmin) {
+      const isAdminActor = Boolean(profile.role === 'admin' || isBootstrapAdmin);
       unsubs.push(
         subscribeManagedAssignments(
           uid,
-          isBootstrapAdmin,
+          isAdminActor,
           (items) => {
             if (active) setManagedAssignments(items);
           },
@@ -270,7 +282,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       unsubs.push(
         subscribeManagedMissions(
           uid,
-          isBootstrapAdmin,
+          isAdminActor,
           (items) => {
             if (active) setManagedMissions(items);
           },
@@ -292,6 +304,63 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     isBootstrapAdmin,
     isManagerOrAdmin,
     syncEpoch,
+  ]);
+
+  // Déclencheur automatique de la notification quotidienne de 21h00 (Africa/Douala)
+  // pour les tâches de la journée non soldées (paymentStatus !== 'settled')
+  const lastNotifiedDayDoualaRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthorizedActive || !profile || !dataReady) return;
+
+    const checkAndRunUnsettled21h = async () => {
+      const todayISO = getTodayDoualaISO();
+      const currentHHmm = getCurrentTimeDouala();
+      const targetHHmm = orgSettings?.unsettledReminderTime || '21:00';
+
+      if (!isAfterOrEqualLocalTime(currentHHmm, targetHHmm)) {
+        return;
+      }
+
+      if (lastNotifiedDayDoualaRef.current === todayISO) {
+        return;
+      }
+
+      const tasksToScan =
+        profile.role === 'admin' || isBootstrapAdmin
+          ? publishedTasks.length > 0
+            ? publishedTasks
+            : myTasks
+          : myTasks;
+
+      if (tasksToScan.length === 0) return;
+
+      lastNotifiedDayDoualaRef.current = todayISO;
+      try {
+        await runUnsettledTasks21hNotificationCycle({
+          tasks: tasksToScan,
+          directoryUsers: teamDirectory,
+          actorUid: profile.uid,
+          isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+          isManual: false,
+        });
+      } catch {
+        // En cas d'erreur transitoire, la collection reminderDeliveries protège l'idempotence
+      }
+    };
+
+    checkAndRunUnsettled21h();
+    const interval = window.setInterval(checkAndRunUnsettled21h, 60000);
+    return () => window.clearInterval(interval);
+  }, [
+    isAuthorizedActive,
+    profile,
+    dataReady,
+    orgSettings?.unsettledReminderTime,
+    isBootstrapAdmin,
+    publishedTasks,
+    myTasks,
+    teamDirectory,
   ]);
 
   const unreadCount = useMemo(

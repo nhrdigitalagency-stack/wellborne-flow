@@ -33,6 +33,7 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { logoutUser } from '../../services/auth/authService';
 import { clearPendingAuthRedirect, saveLastAuthenticatedRoute } from '../../utils/routePersistence';
 import { ROLE_LABELS } from '../../utils/taskUtils';
+import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { UserAvatar } from '../ui/Primitives';
 import { GlobalSearchBar } from './GlobalSearchBar';
 
@@ -361,6 +362,8 @@ export function AppLayout() {
           <GlobalSearchBar />
 
           <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+            <PWAInstallButton variant="header" />
+
             <button
               type="button"
               onClick={toggleTheme}

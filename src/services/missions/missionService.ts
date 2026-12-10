@@ -15,13 +15,20 @@ import type {
   ChatAttachment,
   Mission,
   MissionAssignment,
+  PaymentStatus,
   TaskPriority,
   UserPrivate,
   UserPublic,
 } from '../../types';
 import { sanitizeText } from '../../utils/taskUtils';
 import { recordAuditLog } from '../audit/auditService';
-import { db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase/config';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  handleFirestoreError,
+  logFirestoreError,
+  OperationType,
+} from '../firebase/config';
 import { createNotification } from '../notifications/notificationService';
 
 export interface CreateMissionInput {
@@ -361,40 +368,55 @@ export async function submitMissionWork(
   assignmentId: string,
   taskId: string,
   progress: number,
-  submissionNote: string
+  submissionNote: string,
+  adminRecipientIds: string[] = []
 ): Promise<void> {
   const empName = `${employee.firstName} ${employee.lastName}`.trim();
   const assignSnap = await getDoc(doc(db, 'missionAssignments', assignmentId));
   if (!assignSnap.exists()) throw new Error('Affectation introuvable.');
   const assign = assignSnap.data() as Omit<MissionAssignment, 'id'>;
 
-  const cleanNote = sanitizeText(submissionNote || 'Travail soumis pour validation.', 2000);
+  const cleanNote = sanitizeText(submissionNote || 'Travail validé (1/2) par le collaborateur.', 2000);
+  const clampedProgress = Math.min(99, Math.max(progress, 0));
   const now = serverTimestamp();
 
   try {
     const batch = writeBatch(db);
     batch.update(doc(db, 'missionAssignments', assignmentId), {
       workStatus: 'submitted',
-      progress: Math.min(99, Math.max(progress, 0)),
+      progress: clampedProgress,
       submittedAt: now,
       submissionNote: cleanNote,
       updatedAt: now,
     });
     batch.update(doc(db, 'tasks', taskId), {
       status: 'submitted',
-      progress: Math.min(99, Math.max(progress, 0)),
+      progress: clampedProgress,
+      firstValidatedBy: employee.uid,
+      firstValidatedByName: sanitizeText(empName, 160),
+      firstValidatedAt: now,
+      submissionNote: cleanNote,
       updatedAt: now,
     });
     await batch.commit();
 
-    await createNotification({
-      recipientId: assign.assignedBy,
-      type: 'work_submitted',
-      title: `Travail soumis pour validation : ${assign.missionTitle}`,
-      message: `${empName} a soumis son travail pour examen. Note : ${cleanNote.slice(0, 140)}`,
-      entityType: 'assignment',
-      entityId: assignmentId,
-    });
+    const targets = new Set<string>(
+      adminRecipientIds.filter((uid) => Boolean(uid) && uid !== employee.uid)
+    );
+    if (assign.assignedBy && assign.assignedBy !== employee.uid) {
+      targets.add(assign.assignedBy);
+    }
+
+    for (const recipientId of targets) {
+      await createNotification({
+        recipientId,
+        type: 'work_submitted',
+        title: `1ère validation (1/2) mission : ${assign.missionTitle}`,
+        message: `${empName} a effectué sa validation (1/2). En attente de validation finale administrateur (Déjà payé / soldé ou Non soldé). Note : ${cleanNote.slice(0, 140)}`,
+        entityType: 'assignment',
+        entityId: assignmentId,
+      });
+    }
 
     await recordAuditLog({
       actorUid: employee.uid,
@@ -410,64 +432,110 @@ export async function submitMissionWork(
 }
 
 export async function reviewMissionSubmission(
-  manager: UserPrivate,
+  reviewer: UserPrivate,
   assignment: MissionAssignment,
   decision: 'approved' | 'changes_requested',
-  reviewComment: string
+  reviewComment: string,
+  paymentStatus?: PaymentStatus
 ): Promise<void> {
+  const isAdminActor =
+    reviewer.role === 'admin' ||
+    reviewer.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+
+  if (decision === 'approved' && !isAdminActor) {
+    throw new Error(
+      'Seul un Administrateur / Super Administrateur peut effectuer la 2ème validation finale avant archivage.'
+    );
+  }
+  if (decision === 'approved' && !paymentStatus) {
+    throw new Error('Veuillez sélectionner « Déjà payé / soldé » ou « Non soldé » pour archiver.');
+  }
+
   const cleanComment = sanitizeText(reviewComment, 2000);
   if (decision === 'changes_requested' && cleanComment.length < 3) {
     throw new Error('Veuillez préciser les corrections attendues.');
   }
 
-  const managerName = `${manager.firstName} ${manager.lastName}`.trim();
+  const reviewerName = `${reviewer.firstName} ${reviewer.lastName}`.trim();
   const now = serverTimestamp();
 
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'missionAssignments', assignment.id), {
-      workStatus: decision,
-      progress: decision === 'approved' ? 100 : assignment.progress,
-      reviewedAt: now,
-      reviewComment: cleanComment || (decision === 'approved' ? 'Travail validé.' : ''),
-      updatedAt: now,
-    });
-
-    if (assignment.taskId) {
-      batch.update(doc(db, 'tasks', assignment.taskId), {
-        status: decision === 'approved' ? 'completed' : 'changes_requested',
-        progress: decision === 'approved' ? 100 : Math.min(95, assignment.progress),
-        completedAt: decision === 'approved' ? now : null,
+    if (decision === 'approved') {
+      const settledStatus = paymentStatus as PaymentStatus;
+      batch.update(doc(db, 'missionAssignments', assignment.id), {
+        workStatus: 'approved',
+        progress: 100,
+        reviewedAt: now,
+        reviewComment: cleanComment || '2ème validation finale effectuée.',
+        paymentStatus: settledStatus,
+        archivedAt: now,
+        settledAt: settledStatus === 'settled' ? now : null,
         updatedAt: now,
       });
+
+      if (assignment.taskId) {
+        batch.update(doc(db, 'tasks', assignment.taskId), {
+          status: 'completed',
+          progress: 100,
+          completedAt: now,
+          archivedAt: now,
+          secondValidatedBy: reviewer.uid,
+          secondValidatedByName: sanitizeText(reviewerName, 160),
+          secondValidatedAt: now,
+          reviewComment: cleanComment || '2ème validation finale effectuée.',
+          paymentStatus: settledStatus,
+          settledAt: settledStatus === 'settled' ? now : null,
+          settledBy: settledStatus === 'settled' ? reviewer.uid : null,
+          updatedAt: now,
+        });
+      }
+    } else {
+      batch.update(doc(db, 'missionAssignments', assignment.id), {
+        workStatus: 'changes_requested',
+        progress: Math.min(95, assignment.progress),
+        reviewedAt: now,
+        reviewComment: cleanComment,
+        updatedAt: now,
+      });
+
+      if (assignment.taskId) {
+        batch.update(doc(db, 'tasks', assignment.taskId), {
+          status: 'changes_requested',
+          reviewComment: cleanComment,
+          updatedAt: now,
+        });
+      }
     }
 
     await batch.commit();
 
+    const paymentLabel = paymentStatus === 'settled' ? 'Déjà payé / soldé' : 'Non soldé';
     await createNotification({
       recipientId: assignment.employeeId,
       type: decision === 'approved' ? 'work_approved' : 'changes_requested',
       title:
         decision === 'approved'
-          ? `Travail approuvé : ${assignment.missionTitle}`
+          ? `Mission validée (2/2) & archivée : ${assignment.missionTitle}`
           : `Corrections demandées : ${assignment.missionTitle}`,
       message:
         decision === 'approved'
-          ? `${managerName} a validé votre mission. ${cleanComment}`
-          : `${managerName} demande des ajustements : ${cleanComment}`,
+          ? `${reviewerName} a validé définitivement votre mission (${paymentLabel}). ${cleanComment}`
+          : `${reviewerName} demande des ajustements : ${cleanComment}`,
       entityType: assignment.taskId ? 'task' : 'assignment',
       entityId: assignment.taskId || assignment.id,
     });
 
     await recordAuditLog({
-      actorUid: manager.uid,
-      actorName: managerName,
+      actorUid: reviewer.uid,
+      actorName: reviewerName,
       action: decision === 'approved' ? 'mission_work_approved' : 'mission_changes_requested',
       entityType: 'assignment',
       entityId: assignment.id,
       metadata: {
         employeeId: assignment.employeeId,
         missionId: assignment.missionId,
+        paymentStatus: paymentStatus || null,
         comment: cleanComment,
       },
     });
@@ -500,12 +568,12 @@ export function subscribeMyAssignments(
 
 export function subscribeManagedAssignments(
   managerUid: string,
-  isBootstrapAdmin: boolean,
+  isAdmin: boolean,
   onData: (items: MissionAssignment[]) => void,
   onError?: (error: unknown) => void
 ): () => void {
   const path = 'missionAssignments';
-  const q = isBootstrapAdmin
+  const q = isAdmin
     ? query(collection(db, path))
     : query(collection(db, path), where('assignedBy', '==', managerUid));
   return onSnapshot(
@@ -525,12 +593,12 @@ export function subscribeManagedAssignments(
 
 export function subscribeManagedMissions(
   managerUid: string,
-  isBootstrapAdmin: boolean,
+  isAdmin: boolean,
   onData: (items: Mission[]) => void,
   onError?: (error: unknown) => void
 ): () => void {
   const path = 'missions';
-  const q = isBootstrapAdmin
+  const q = isAdmin
     ? query(collection(db, path))
     : query(collection(db, path), where('createdBy', '==', managerUid));
   return onSnapshot(

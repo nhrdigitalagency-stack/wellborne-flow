@@ -22,7 +22,10 @@ import {
   computeAutoProgress,
   computeReportMetrics,
   escapeCsvCell,
+  formatPaymentStatusLabel,
+  PAYMENT_STATUS_LABELS,
   sanitizeText,
+  selectTodayUnsettledTasks,
 } from '../src/utils/taskUtils';
 import {
   createDefaultDashboardConfig,
@@ -741,6 +744,126 @@ runTest('Classement du résumé des tâches prioritaires du jour (retards puis p
     overdueOnly.items.map((t) => t.id),
     ['overdue_high']
   );
+});
+
+// 9. Double validation en 2 étapes & Notification de 21h00 des tâches non soldées
+runTest('Libellés et formatage des statuts financiers de règlement', () => {
+  assert.equal(PAYMENT_STATUS_LABELS.settled, 'Déjà payé / soldé');
+  assert.equal(PAYMENT_STATUS_LABELS.unsettled, 'Non soldé');
+  assert.equal(formatPaymentStatusLabel('settled'), 'Déjà payé / soldé');
+  assert.equal(formatPaymentStatusLabel('unsettled'), 'Non soldé');
+  assert.equal(formatPaymentStatusLabel(null), 'En attente de règlement');
+  assert.equal(formatPaymentStatusLabel(undefined), 'En attente de règlement');
+});
+
+runTest('Sélection des tâches du jour non soldées pour le cycle 21h00 Africa/Douala', () => {
+  const baseTask = (overrides: Partial<Task>): Task => ({
+    id: 't',
+    title: 'Tâche test',
+    description: '',
+    ownerId: 'u1',
+    ownerName: 'Alice',
+    createdBy: 'u1',
+    creatorName: 'Alice',
+    source: 'personal',
+    publicationStatus: 'published',
+    status: 'in_progress',
+    priority: 'normal',
+    category: 'Opérations',
+    startAt: '2026-12-09',
+    plannedDate: '2026-12-09',
+    dueAt: '2026-12-09',
+    progress: 50,
+    progressMode: 'manual',
+    subtaskCount: 0,
+    completedSubtaskCount: 0,
+    completedAt: null,
+    deletedAt: null,
+    createdAt: fakeTimestamp('2026-12-09'),
+    updatedAt: fakeTimestamp('2026-12-09'),
+    ...overrides,
+  });
+
+  const sampleList: Task[] = [
+    // Tâche 1 : Terminée aujourd'hui mais NON soldée (doit être incluse dans le rappel 21h00)
+    baseTask({
+      id: 't_unsettled_archived',
+      title: 'Audit informatique',
+      status: 'completed',
+      paymentStatus: 'unsettled',
+      completedAt: fakeTimestamp('2026-12-09'),
+    }),
+    // Tâche 2 : Terminée aujourd'hui et DÉJÀ soldée (doit être exclue du rappel 21h00)
+    baseTask({
+      id: 't_settled',
+      title: 'Installation réseau',
+      status: 'completed',
+      paymentStatus: 'settled',
+      settledAt: fakeTimestamp('2026-12-09'),
+      completedAt: fakeTimestamp('2026-12-09'),
+    }),
+    // Tâche 3 : En cours prévue pour aujourd'hui (doit être incluse)
+    baseTask({
+      id: 't_in_progress_today',
+      title: 'Rédaction rapport',
+      status: 'in_progress',
+      paymentStatus: null,
+    }),
+    // Tâche 4 : Validée 1/2 (soumise aujourd'hui) en attente de 2ème validation finale (doit être incluse)
+    baseTask({
+      id: 't_submitted_today',
+      title: 'Contrôle conformité',
+      status: 'submitted',
+      firstValidatedBy: 'u1',
+      firstValidatedByName: 'Alice',
+      firstValidatedAt: fakeTimestamp('2026-12-09'),
+      paymentStatus: null,
+    }),
+    // Tâche 5 : Future pour le 2026-12-15 (doit être exclue du rappel 21h00 d'aujourd'hui)
+    baseTask({
+      id: 't_future',
+      title: 'Préparation 2027',
+      plannedDate: '2026-12-15',
+      dueAt: '2026-12-20',
+      createdAt: fakeTimestamp('2026-12-01'),
+      status: 'todo',
+    }),
+  ];
+
+  const selection = selectTodayUnsettledTasks(sampleList, '2026-12-09');
+  assert.equal(selection.allUnsettledToday.length, 3);
+  assert.deepEqual(
+    selection.allUnsettledToday.map((t) => t.id).sort(),
+    ['t_in_progress_today', 't_submitted_today', 't_unsettled_archived'].sort()
+  );
+  assert.equal(selection.settledTodayCount, 1);
+  assert.equal(selection.unsettledArchivedCount, 1);
+  assert.equal(selection.unsettledActiveCount, 2);
+});
+
+runTest('Vérification statique de la règle de double validation et des 2 cases à cocher dans firestore.rules', () => {
+  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  // La 1ère validation collaborateur ne peut pas marquer completed, seulement submitted avec firstValidatedBy
+  assert.match(rules, /'firstValidatedBy' in incoming\(\) && incoming\(\)\.firstValidatedBy == request\.auth\.uid/);
+  assert.match(rules, /incoming\(\)\.publicationStatus == 'published'/);
+  assert.match(rules, /incoming\(\)\.status in \['todo', 'in_progress', 'blocked', 'submitted', 'changes_requested', 'cancelled'\]/);
+
+  // La 2ème validation finale administrateur exige obligatoirement le choix des 2 options : settled ou unsettled
+  assert.match(rules, /'paymentStatus' in incoming\(\) && incoming\(\)\.paymentStatus in \['settled', 'unsettled'\]/);
+  assert.match(rules, /'archivedAt' in incoming\(\) && incoming\(\)\.archivedAt is timestamp/);
+  assert.match(rules, /'secondValidatedBy' in incoming\(\) && incoming\(\)\.secondValidatedBy is string/);
+
+  // Clôture completed protégée : seul un administrateur peut clôturer avec statut financier et date d'archivage
+  assert.match(rules, /incoming\(\)\.status != 'completed' \|\|/);
+
+  // Les affectations de mission (missionAssignments) exigent aussi la validation finale admin avec règlement
+  assert.match(rules, /incoming\(\)\.workStatus != 'approved' \|\|/);
+
+  // Le rappel 21h00 daily_21h_unsettled est autorisé dans reminderDeliveries
+  assert.match(rules, /'daily_21h_unsettled'/);
+  assert.match(rules, /'manual_21h_unsettled'/);
 });
 
 console.log(`\nRésultat : ${passed} réussi(s), ${failed} échoué(s)\n`);

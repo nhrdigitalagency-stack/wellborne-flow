@@ -30,6 +30,18 @@ export function getCurrentTimeDouala(now: Date = new Date()): string {
 }
 
 /**
+ * Vérifie si l'heure courante HH:mm a atteint ou dépassé l'heure cible HH:mm.
+ */
+export function isAfterOrEqualLocalTime(currentHHmm: string, targetHHmm: string): boolean {
+  const cleanCurr = currentHHmm.trim().slice(0, 5);
+  const cleanTarget = targetHHmm.trim().slice(0, 5);
+  if (!/^\d{2}:\d{2}$/.test(cleanCurr) || !/^\d{2}:\d{2}$/.test(cleanTarget)) {
+    return false;
+  }
+  return cleanCurr >= cleanTarget;
+}
+
+/**
  * Formate une date ISO YYYY-MM-DD en français lisible (ex: 24 nov. 2026).
  */
 export function formatDateFR(isoDate?: string | null): string {

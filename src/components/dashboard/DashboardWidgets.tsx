@@ -228,11 +228,11 @@ export function PrioritySummaryWidget({
                       type="button"
                       disabled={isBusy}
                       onClick={() => onQuickComplete(task)}
-                      title="Clôturer cette tâche"
+                      title="1ère Validation (1/2) de votre travail"
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#16A36A] dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/40 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-950/70 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-50"
                     >
                       <Check className="w-3 h-3" />
-                      {isBusy ? '…' : 'Terminer'}
+                      {isBusy ? '…' : 'Valider (1/2)'}
                     </button>
                   )}
                   <Link

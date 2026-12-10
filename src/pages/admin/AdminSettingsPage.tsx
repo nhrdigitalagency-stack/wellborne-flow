@@ -4,16 +4,22 @@ import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { updateOrganizationSettings } from '../../services/auth/authService';
-import { runManualDailyReminders } from '../../services/notifications/notificationService';
+import {
+  runManualDailyReminders,
+  runUnsettledTasks21hNotificationCycle,
+} from '../../services/notifications/notificationService';
 
 export function AdminSettingsPage() {
-  const { profile, orgSettings } = useAuth();
+  const { profile, orgSettings, isBootstrapAdmin } = useAuth();
   const { publishedTasks, myTasks, teamDirectory } = useWorkspace();
   const { showToast } = useToast();
 
   const [companyName, setCompanyName] = useState(orgSettings.companyName);
   const [timezone, setTimezone] = useState(orgSettings.timezone);
   const [reminderTime, setReminderTime] = useState(orgSettings.reminderTime);
+  const [unsettledReminderTime, setUnsettledReminderTime] = useState(
+    orgSettings.unsettledReminderTime || '21:00'
+  );
   const [requireAdminActivation, setRequireAdminActivation] = useState(
     orgSettings.requireAdminActivation
   );
@@ -26,11 +32,13 @@ export function AdminSettingsPage() {
   const [weeklyReportTime, setWeeklyReportTime] = useState(orgSettings.weeklyReportTime);
   const [saving, setSaving] = useState(false);
   const [runningReminder, setRunningReminder] = useState(false);
+  const [runningUnsettledReminder, setRunningUnsettledReminder] = useState(false);
 
   useEffect(() => {
     setCompanyName(orgSettings.companyName);
     setTimezone(orgSettings.timezone);
     setReminderTime(orgSettings.reminderTime);
+    setUnsettledReminderTime(orgSettings.unsettledReminderTime || '21:00');
     setRequireAdminActivation(orgSettings.requireAdminActivation);
     setRequirePersonalTaskApproval(orgSettings.requirePersonalTaskApproval);
     setWeeklyReportDay(orgSettings.weeklyReportDay);
@@ -46,6 +54,7 @@ export function AdminSettingsPage() {
         companyName,
         timezone,
         reminderTime,
+        unsettledReminderTime,
         requireAdminActivation,
         requirePersonalTaskApproval,
         weeklyReportDay,
@@ -79,6 +88,33 @@ export function AdminSettingsPage() {
       showToast(err instanceof Error ? err.message : 'Erreur d’exécution des rappels', 'error');
     } finally {
       setRunningReminder(false);
+    }
+  };
+
+  const handleRunUnsettledReminders = async () => {
+    if (!profile) return;
+    setRunningUnsettledReminder(true);
+    try {
+      const mergedMap = new Map(publishedTasks.map((t) => [t.id, t]));
+      myTasks.forEach((t) => mergedMap.set(t.id, t));
+      const res = await runUnsettledTasks21hNotificationCycle({
+        tasks: Array.from(mergedMap.values()),
+        directoryUsers: teamDirectory,
+        actorUid: profile.uid,
+        isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+        isManual: true,
+      });
+      showToast(
+        `Contrôle 21h00 exécuté : ${res.sentRecipients} destinataire(s) notifié(s), ${res.notifiedTasksCount} tâche(s) non soldée(s) du jour transmise(s), ${res.skippedDuplicates} doublon(s) évité(s).`,
+        'info'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur d’exécution du rappel 21h00',
+        'error'
+      );
+    } finally {
+      setRunningUnsettledReminder(false);
     }
   };
 
@@ -126,16 +162,28 @@ export function AdminSettingsPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
           <div>
             <label htmlFor="org-rem" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
-              Heure du rappel quotidien
+              Rappel quotidien général
             </label>
             <input
               id="org-rem"
               type="time"
               value={reminderTime}
               onChange={(e) => setReminderTime(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg font-mono-num text-[#172D4D] dark:text-slate-100"
+            />
+          </div>
+          <div>
+            <label htmlFor="org-unsettled-rem" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
+              Rappel tâches non soldées (21h00)
+            </label>
+            <input
+              id="org-unsettled-rem"
+              type="time"
+              value={unsettledReminderTime}
+              onChange={(e) => setUnsettledReminderTime(e.target.value)}
               className="w-full px-3 py-2 text-sm bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg font-mono-num text-[#172D4D] dark:text-slate-100"
             />
           </div>
@@ -206,19 +254,45 @@ export function AdminSettingsPage() {
         </div>
       </form>
 
+      {/* Rappel quotidien 21h00 : tâches non soldées de la journée */}
+      <section className="bg-white dark:bg-[#111C2E] border-2 border-amber-200 dark:border-amber-900/60 rounded-lg p-6 space-y-3">
+        <div className="flex items-center gap-2">
+          <BellRing className="w-4 h-4 text-[#D97706] dark:text-amber-400" />
+          <h2 className="text-sm font-bold text-[#172D4D] dark:text-slate-100">
+            Notification quotidienne des tâches non soldées du jour (21h00 Africa/Douala)
+          </h2>
+        </div>
+        <p className="text-xs text-[#667085] dark:text-slate-400 leading-relaxed">
+          Chaque soir à <strong>{unsettledReminderTime}</strong> (fuseau <code className="font-mono-num">{timezone}</code>),
+          la fonction Cloud Functions (<code className="font-mono-num">sendDailyUnsettled21hReminders</code>)
+          et le planificateur client analysent les tâches planifiées ou créées dans la journée
+          qui n’ont pas été marquées comme « Déjà payé / soldé ». Les administrateurs reçoivent le bilan consolidé
+          et chaque collaborateur reçoit la synthèse de ses tâches du jour en attente.
+        </p>
+        <button
+          type="button"
+          disabled={runningUnsettledReminder}
+          onClick={handleRunUnsettledReminders}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200 border border-amber-300 dark:border-amber-700 rounded-lg hover:bg-amber-100 dark:hover:bg-amber-950/70 cursor-pointer disabled:opacity-50"
+        >
+          {runningUnsettledReminder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          Tester la notification 21h00 (Tâches non soldées du jour)
+        </button>
+      </section>
+
       {/* Manual idempotent daily reminder trigger */}
       <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-6 space-y-3">
         <div className="flex items-center gap-2">
           <BellRing className="w-4 h-4 text-[#3578C8] dark:text-blue-400" />
           <h2 className="text-sm font-bold text-[#172D4D] dark:text-slate-100">
-            Rappels quotidiens automatisés (20h00 Africa/Douala)
+            Rappels d’échéances quotidiens (20h00 Africa/Douala)
           </h2>
         </div>
         <p className="text-xs text-[#667085] dark:text-slate-400 leading-relaxed">
           La fonction Cloud Functions v2 planifiée (<code className="font-mono-num">functions/src/reminders/dailyReminder.ts</code>)
-          exécute ce contrôle automatiquement à l’heure configurée même si aucun collaborateur n’est connecté.
+          rappelle les tâches en retard ou à échéance le jour même.
           Vous pouvez également déclencher un cycle manuel idempotent ci-dessous (protégé par la collection{' '}
-          <code className="font-mono-num">reminderDeliveries</code> pour garantir zéro doublon par jour).
+          <code className="font-mono-num">reminderDeliveries</code>).
         </p>
         <button
           type="button"
@@ -227,7 +301,7 @@ export function AdminSettingsPage() {
           className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#EAF2FC] dark:bg-[#172A45] text-[#172D4D] dark:text-slate-100 border border-[#3578C8]/30 dark:border-blue-500/40 rounded-lg hover:bg-[#dcebfa] dark:hover:bg-[#1e3658] cursor-pointer disabled:opacity-50"
         >
           {runningReminder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-          Déclencher un contrôle de rappel quotidien maintenant
+          Déclencher un contrôle de rappel d’échéances maintenant
         </button>
       </section>
     </div>

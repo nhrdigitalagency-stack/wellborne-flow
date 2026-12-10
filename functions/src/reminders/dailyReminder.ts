@@ -199,3 +199,219 @@ export const sendDailyEveningReminders = onSchedule(
     });
   }
 );
+
+/**
+ * Notification quotidienne automatique à 21h00 (heure locale Africa/Douala).
+ * - Identifie les tâches de la journée (`plannedDate`, `dueAt`, `createdAt`, `completedAt`, `secondValidatedAt`)
+ *   dont `paymentStatus !== 'settled'` (qu'elles soient marquées « Non soldé » ou en attente de clôture).
+ * - Envoie une notification consolidée aux administrateurs actifs + une notification dédiée par propriétaire.
+ * - Garantit l'idempotence via `reminderDeliveries/u21_{userId}_{taskId}_{localDate}`.
+ */
+export const sendDailyUnsettled21hReminders = onSchedule(
+  {
+    schedule: '0 21 * * *',
+    timeZone: DEFAULT_TIMEZONE,
+    retryCount: 2,
+  },
+  async () => {
+    const settingsSnap = await db.collection('organizationSettings').doc('global').get();
+    const settings = settingsSnap.exists ? settingsSnap.data() : null;
+
+    const timeZone =
+      typeof settings?.timezone === 'string' && settings.timezone.length > 0
+        ? settings.timezone
+        : DEFAULT_TIMEZONE;
+    const todayKey = getLocalDateKey(new Date(), timeZone);
+
+    const tasksSnap = await db.collection('tasks').get();
+
+    const toLocalDay = (ts: unknown): string | null => {
+      if (!ts || typeof (ts as { toDate?: () => Date }).toDate !== 'function') return null;
+      return getLocalDateKey((ts as { toDate: () => Date }).toDate(), timeZone);
+    };
+
+    interface UnsettledItem {
+      id: string;
+      title: string;
+      ownerId: string;
+      ownerName: string;
+      status: string;
+      paymentStatus: string | null;
+    }
+
+    const unsettledToday: UnsettledItem[] = [];
+    for (const docSnap of tasksSnap.docs) {
+      const data = docSnap.data();
+      if (data.deletedAt != null || data.status === 'cancelled') continue;
+      if (data.paymentStatus === 'settled') continue;
+
+      const plannedDay = typeof data.plannedDate === 'string' ? data.plannedDate.slice(0, 10) : '';
+      const dueDay = typeof data.dueAt === 'string' ? data.dueAt.slice(0, 10) : '';
+      const createdDay = toLocalDay(data.createdAt);
+      const completedDay = toLocalDay(data.completedAt);
+      const secondDay = toLocalDay(data.secondValidatedAt);
+      const firstDay = toLocalDay(data.firstValidatedAt);
+
+      const belongsToToday =
+        plannedDay === todayKey ||
+        dueDay === todayKey ||
+        createdDay === todayKey ||
+        completedDay === todayKey ||
+        secondDay === todayKey ||
+        firstDay === todayKey;
+
+      if (!belongsToToday) continue;
+
+      unsettledToday.push({
+        id: docSnap.id,
+        title: String(data.title || 'Tâche sans titre'),
+        ownerId: String(data.ownerId || ''),
+        ownerName: String(data.ownerName || 'Collaborateur'),
+        status: String(data.status || 'todo'),
+        paymentStatus: typeof data.paymentStatus === 'string' ? data.paymentStatus : null,
+      });
+    }
+
+    if (unsettledToday.length === 0) {
+      logger.info('Aucune tâche non soldée à notifier à 21h00', { todayKey });
+      return;
+    }
+
+    const usersSnap = await db.collection('users').where('accountStatus', '==', 'active').get();
+    const activeAdmins: string[] = [];
+    const activeUserIds = new Set<string>();
+    const webPushDisabled = new Set<string>();
+
+    for (const u of usersSnap.docs) {
+      const uData = u.data();
+      activeUserIds.add(u.id);
+      if (uData.role === 'admin') {
+        activeAdmins.push(u.id);
+      }
+      if (uData.notificationPreferences?.webPush === false) {
+        webPushDisabled.add(u.id);
+      }
+    }
+
+    const tasksByRecipient = new Map<string, UnsettledItem[]>();
+    for (const adminUid of activeAdmins) {
+      tasksByRecipient.set(adminUid, unsettledToday);
+    }
+    for (const item of unsettledToday) {
+      if (!item.ownerId || !activeUserIds.has(item.ownerId)) continue;
+      if (activeAdmins.includes(item.ownerId)) continue;
+      const list = tasksByRecipient.get(item.ownerId) ?? [];
+      list.push(item);
+      tasksByRecipient.set(item.ownerId, list);
+    }
+
+    let notificationsCreated = 0;
+    let pushSentCount = 0;
+    const messaging = getMessaging();
+
+    for (const [recipientUid, recipientTasks] of tasksByRecipient.entries()) {
+      const freshTasks: UnsettledItem[] = [];
+      for (const task of recipientTasks) {
+        const deliveryId = `u21_${recipientUid}_${task.id}_${todayKey}`
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 128);
+        const existing = await db.collection('reminderDeliveries').doc(deliveryId).get();
+        if (!existing.exists) {
+          freshTasks.push(task);
+        }
+      }
+
+      if (freshTasks.length === 0) continue;
+
+      const lines = freshTasks.slice(0, 6).map((t, idx) => {
+        const label =
+          t.paymentStatus === 'unsettled'
+            ? 'Non soldée (archivée)'
+            : t.status === 'submitted'
+            ? 'Validée 1/2 — attente Admin'
+            : 'En cours / non soldée';
+        return `${idx + 1}. ${t.title} (${t.ownerName}) — ${label}`;
+      });
+
+      const title = `Bilan 21h00 — ${freshTasks.length} tâche${freshTasks.length > 1 ? 's' : ''} non soldée${freshTasks.length > 1 ? 's' : ''} du jour`;
+      const message =
+        `Bilan du ${todayKey} (21h00 Africa/Douala) — tâches de la journée non soldées :\n` +
+        `${lines.join('\n')}` +
+        (freshTasks.length > 6 ? `\n… et ${freshTasks.length - 6} autre(s).` : '');
+
+      const batch = db.batch();
+      for (const t of freshTasks.slice(0, 400)) {
+        const deliveryId = `u21_${recipientUid}_${t.id}_${todayKey}`
+          .replace(/[^a-zA-Z0-9_-]/g, '_')
+          .slice(0, 128);
+        batch.set(db.collection('reminderDeliveries').doc(deliveryId), {
+          userId: recipientUid,
+          taskId: t.id,
+          localDate: todayKey,
+          reminderType: 'daily_21h_unsettled',
+          sentAt: FieldValue.serverTimestamp(),
+        });
+      }
+      batch.set(db.collection('notifications').doc(), {
+        recipientId: recipientUid,
+        type: 'unsettled_tasks_21h',
+        title: title.slice(0, 200),
+        message: message.slice(0, 2000),
+        entityType: 'task',
+        entityId: freshTasks[0].id,
+        readAt: null,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+      notificationsCreated += 1;
+
+      if (!webPushDisabled.has(recipientUid)) {
+        const tokensSnap = await db
+          .collection('deviceTokens')
+          .where('userId', '==', recipientUid)
+          .where('enabled', '==', true)
+          .get();
+        const tokens = tokensSnap.docs
+          .map((d) => String(d.data().token || ''))
+          .filter((tok) => tok.length > 10 && !tok.startsWith('browser_webpush_'));
+        if (tokens.length > 0) {
+          const res = await messaging.sendEachForMulticast({
+            tokens,
+            notification: {
+              title,
+              body: `${freshTasks.length} tâche(s) non soldée(s) enregistrée(s) aujourd’hui (${todayKey}).`,
+            },
+            data: {
+              route: activeAdmins.includes(recipientUid) ? '/validations' : '/mes-taches',
+              localDate: todayKey,
+            },
+          });
+          pushSentCount += res.successCount;
+        }
+      }
+    }
+
+    await db.collection('auditLogs').add({
+      actorUid: 'system_scheduler',
+      actorName: 'Planificateur Cloud (21h00 Non soldées)',
+      action: 'daily_21h_unsettled_reminders_run',
+      entityType: 'reminder',
+      entityId: `u21_${todayKey}`,
+      timestamp: FieldValue.serverTimestamp(),
+      metadata: {
+        localDate: todayKey,
+        timezone: timeZone,
+        unsettledCount: unsettledToday.length,
+        notificationsCreated,
+        pushSentCount,
+      },
+    });
+
+    logger.info('Notifications 21h00 tâches non soldées exécutées', {
+      todayKey,
+      unsettledCount: unsettledToday.length,
+      notificationsCreated,
+      pushSentCount,
+    });
+  }
+);

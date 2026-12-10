@@ -9,10 +9,12 @@ import {
 } from '../../components/tasks/TaskLabels';
 import {
   EmptyState,
+  PaymentStatusBadge,
   PriorityLabel,
   ProgressBar,
   StatusLabel,
   TableSkeleton,
+  ValidationProgressBadge,
 } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
@@ -44,6 +46,7 @@ export function SharedWorkspacePage({
   const [employeeFilter, setEmployeeFilter] = useState('all');
   const [priorityFilter, setPriorityFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
+  const [paymentFilter, setPaymentFilter] = useState('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [labelFilter, setLabelFilter] = useState('all');
   const [dateFrom, setDateFrom] = useState('');
@@ -86,6 +89,9 @@ export function SharedWorkspacePage({
         return false;
       }
       if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
+      if (paymentFilter === 'settled' && t.paymentStatus !== 'settled') return false;
+      if (paymentFilter === 'unsettled' && t.paymentStatus !== 'unsettled') return false;
+      if (paymentFilter === 'pending_review' && t.status === 'completed') return false;
       if (labelFilter !== 'all' && !(t.labelIds || []).includes(labelFilter)) return false;
       if (dateFrom && t.dueAt < dateFrom) return false;
       if (dateTo && t.dueAt > dateTo) return false;
@@ -99,6 +105,7 @@ export function SharedWorkspacePage({
     employeeFilter,
     priorityFilter,
     statusFilter,
+    paymentFilter,
     categoryFilter,
     labelFilter,
     dateFrom,
@@ -203,6 +210,18 @@ export function SharedWorkspacePage({
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <select
+            value={paymentFilter}
+            onChange={(e) => setPaymentFilter(e.target.value)}
+            aria-label="Filtrer par statut financier"
+            className="px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#0F172A] text-[#172D4D] dark:text-slate-100"
+          >
+            <option value="all">Tous les règlements</option>
+            <option value="settled">Déjà payé / soldé</option>
+            <option value="unsettled">Non soldé</option>
+            <option value="pending_review">En attente de clôture</option>
+          </select>
+
+          <select
             value={categoryFilter}
             onChange={(e) => setCategoryFilter(e.target.value)}
             aria-label="Filtrer par catégorie"
@@ -276,6 +295,7 @@ export function SharedWorkspacePage({
                   <th className="py-3 px-4">Responsable</th>
                   <th className="py-3 px-4">Priorité</th>
                   <th className="py-3 px-4">Statut</th>
+                  <th className="py-3 px-4">Validation & Règlement</th>
                   <th className="py-3 px-4">Échéance</th>
                   <th className="py-3 px-4">Progression</th>
                   <th className="py-3 px-4 text-right">Consultation</th>
@@ -319,6 +339,19 @@ export function SharedWorkspacePage({
                       </td>
                       <td className="py-3.5 px-4">
                         <StatusLabel status={task.status} overdue={overdue} />
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex flex-col gap-1 items-start">
+                          <ValidationProgressBadge
+                            status={task.status}
+                            hasFirstValidation={Boolean(task.firstValidatedBy)}
+                            hasSecondValidation={Boolean(task.secondValidatedBy)}
+                          />
+                          <PaymentStatusBadge
+                            paymentStatus={task.paymentStatus}
+                            archived={task.status === 'completed'}
+                          />
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono-num text-xs text-[#172D4D] dark:text-slate-200 whitespace-nowrap">
                         {formatDateFR(task.dueAt)}

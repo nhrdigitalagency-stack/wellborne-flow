@@ -9,10 +9,12 @@ import {
 } from '../../components/tasks/TaskLabels';
 import {
   EmptyState,
+  PaymentStatusBadge,
   PriorityLabel,
   ProgressBar,
   StatusLabel,
   TableSkeleton,
+  ValidationProgressBadge,
 } from '../../components/ui/Primitives';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import type { TaskLabel, TaskLabelGroup, TaskPriority, TaskStatus } from '../../types';
@@ -35,12 +37,14 @@ export function MyTasksPage() {
   const [searchParams] = useSearchParams();
   const initialStatus = searchParams.get('statut') || 'all';
   const initialPriority = searchParams.get('priorite') || 'all';
+  const initialPayment = searchParams.get('reglement') || 'all';
 
   const [viewMode, setViewMode] = useState<ViewMode>('table');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
   const [priorityFilter, setPriorityFilter] = useState<string>(initialPriority);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [paymentFilter, setPaymentFilter] = useState<string>(initialPayment);
   const [labelFilter, setLabelFilter] = useState<string>('all');
   const [pubFilter, setPubFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<'dueAt' | 'updatedAt' | 'priority'>('dueAt');
@@ -88,6 +92,9 @@ export function MyTasksPage() {
         if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
         if (labelFilter !== 'all' && !(t.labelIds || []).includes(labelFilter)) return false;
         if (pubFilter !== 'all' && t.publicationStatus !== pubFilter) return false;
+        if (paymentFilter === 'settled' && t.paymentStatus !== 'settled') return false;
+        if (paymentFilter === 'unsettled' && t.paymentStatus !== 'unsettled') return false;
+        if (paymentFilter === 'pending_review' && t.status === 'completed') return false;
         return true;
       })
       .sort((a, b) => {
@@ -105,6 +112,7 @@ export function MyTasksPage() {
     statusFilter,
     priorityFilter,
     categoryFilter,
+    paymentFilter,
     labelFilter,
     pubFilter,
     sortBy,
@@ -305,6 +313,20 @@ export function MyTasksPage() {
 
         <div className="flex flex-wrap items-center gap-3 text-xs">
           <select
+            value={paymentFilter}
+            onChange={(e) => {
+              setPaymentFilter(e.target.value);
+              setPage(1);
+            }}
+            aria-label="Filtrer par statut financier"
+            className="px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
+          >
+            <option value="all">Tous les règlements</option>
+            <option value="settled">Déjà payé / soldé</option>
+            <option value="unsettled">Non soldé</option>
+            <option value="pending_review">En attente de clôture</option>
+          </select>
+          <select
             value={pubFilter}
             onChange={(e) => {
               setPubFilter(e.target.value);
@@ -363,6 +385,7 @@ export function MyTasksPage() {
                   <th className="py-3 px-4">Tâche</th>
                   <th className="py-3 px-4">Priorité</th>
                   <th className="py-3 px-4">Statut</th>
+                  <th className="py-3 px-4">Validation & Règlement</th>
                   <th className="py-3 px-4">Échéance</th>
                   <th className="py-3 px-4">Progression</th>
                   <th className="py-3 px-4 text-right">Action</th>
@@ -409,6 +432,19 @@ export function MyTasksPage() {
                       </td>
                       <td className="py-3.5 px-4">
                         <StatusLabel status={task.status} overdue={overdue} />
+                      </td>
+                      <td className="py-3.5 px-4 whitespace-nowrap">
+                        <div className="flex flex-col gap-1 items-start">
+                          <ValidationProgressBadge
+                            status={task.status}
+                            hasFirstValidation={Boolean(task.firstValidatedBy)}
+                            hasSecondValidation={Boolean(task.secondValidatedBy)}
+                          />
+                          <PaymentStatusBadge
+                            paymentStatus={task.paymentStatus}
+                            archived={task.status === 'completed'}
+                          />
+                        </div>
                       </td>
                       <td className="py-3.5 px-4 font-mono-num text-xs text-[#172D4D] dark:text-slate-200 whitespace-nowrap">
                         {formatDateFR(task.dueAt)}
@@ -494,6 +530,17 @@ export function MyTasksPage() {
                 </div>
 
                 <div className="space-y-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <ValidationProgressBadge
+                      status={task.status}
+                      hasFirstValidation={Boolean(task.firstValidatedBy)}
+                      hasSecondValidation={Boolean(task.secondValidatedBy)}
+                    />
+                    <PaymentStatusBadge
+                      paymentStatus={task.paymentStatus}
+                      archived={task.status === 'completed'}
+                    />
+                  </div>
                   <ProgressBar value={task.progress} overdue={overdue} />
                   <div className="flex items-center justify-between gap-2 text-xs">
                     <StatusLabel status={task.status} overdue={overdue} />
@@ -553,6 +600,14 @@ export function MyTasksPage() {
                             <PriorityLabel priority={task.priority} />
                             <span className="font-mono-num">{formatDateFR(task.dueAt)}</span>
                           </div>
+                          {task.paymentStatus && (
+                            <div>
+                              <PaymentStatusBadge
+                                paymentStatus={task.paymentStatus}
+                                archived={task.status === 'completed'}
+                              />
+                            </div>
+                          )}
                           <ProgressBar value={task.progress} overdue={overdue} />
                         </Link>
                       );

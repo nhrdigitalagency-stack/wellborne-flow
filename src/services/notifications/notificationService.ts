@@ -10,9 +10,9 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import type { AppNotification, DeviceToken, NotificationType, Task } from '../../types';
+import type { AppNotification, DeviceToken, NotificationType, Task, UserPublic } from '../../types';
 import { getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
-import { sanitizeText } from '../../utils/taskUtils';
+import { sanitizeText, selectTodayUnsettledTasks } from '../../utils/taskUtils';
 import { auth, db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase/config';
 
 export interface CreateNotificationInput {
@@ -279,4 +279,186 @@ export async function runManualDailyReminders(
   }
 
   return { sentUsers, skippedDuplicates, reminderTasksCount };
+}
+
+/**
+ * Affiche une notification système navigateur / PWA si la permission a été accordée.
+ */
+export async function showSystemBrowserNotification(
+  title: string,
+  body: string,
+  tag?: string
+): Promise<void> {
+  if (typeof window === 'undefined' || !('Notification' in window)) return;
+  if (Notification.permission !== 'granted') return;
+  try {
+    if ('serviceWorker' in navigator) {
+      const reg = await navigator.serviceWorker.ready;
+      if (reg && typeof reg.showNotification === 'function') {
+        await reg.showNotification(title, {
+          body,
+          tag,
+          icon: '/icons/icon-192.png',
+          badge: '/icons/icon-192.png',
+        });
+        return;
+      }
+    }
+    new Notification(title, { body, tag });
+  } catch {
+    // Ignorer si le navigateur bloque la notification système en contexte restreint
+  }
+}
+
+/**
+ * Exécute la notification quotidienne de 21h00 (Africa/Douala) listant les tâches du jour
+ * qui n'ont pas encore été soldées (`paymentStatus !== 'settled'`).
+ * - Idempotence stricte par destinataire, tâche et date via `reminderDeliveries/u21_{uid}_{taskId}_{date}`.
+ * - Un administrateur notifie tous les administrateurs (bilan global) + chaque collaborateur concerné.
+ * - Un collaborateur actif ayant la session ouverte après 21h00 enregistre sa propre notification si absente.
+ */
+export async function runUnsettledTasks21hNotificationCycle(params: {
+  tasks: Task[];
+  directoryUsers: UserPublic[];
+  actorUid: string;
+  isAdminActor: boolean;
+  isManual?: boolean;
+}): Promise<{ sentRecipients: number; notifiedTasksCount: number; skippedDuplicates: number }> {
+  const { tasks, directoryUsers, actorUid, isAdminActor, isManual = false } = params;
+  const todayISO = getTodayDoualaISO();
+  const { allUnsettledToday } = selectTodayUnsettledTasks(tasks, todayISO);
+
+  if (allUnsettledToday.length === 0) {
+    return { sentRecipients: 0, notifiedTasksCount: 0, skippedDuplicates: 0 };
+  }
+
+  const activeUsersById = new Map<string, UserPublic>();
+  const adminUids: string[] = [];
+  for (const u of directoryUsers) {
+    if (u.accountStatus !== 'active') continue;
+    activeUsersById.set(u.uid, u);
+    if (u.role === 'admin') {
+      adminUids.push(u.uid);
+    }
+  }
+
+  // Préparer la map des destinataires -> liste de tâches du jour non soldées
+  const tasksByRecipient = new Map<string, Task[]>();
+
+  if (isAdminActor) {
+    // 1. Chaque administrateur reçoit la vue consolidée de toutes les tâches du jour non soldées
+    for (const adminUid of adminUids) {
+      tasksByRecipient.set(adminUid, allUnsettledToday);
+    }
+    // 2. Chaque collaborateur reçoit la liste de ses propres tâches du jour non soldées
+    for (const task of allUnsettledToday) {
+      const owner = activeUsersById.get(task.ownerId);
+      if (!owner || owner.role === 'admin') continue;
+      const list = tasksByRecipient.get(task.ownerId) || [];
+      list.push(task);
+      tasksByRecipient.set(task.ownerId, list);
+    }
+  } else {
+    // Collaborateur non-admin : ne peut écrire dans reminderDeliveries que pour lui-même
+    const ownTasks = allUnsettledToday.filter((t) => t.ownerId === actorUid);
+    if (ownTasks.length > 0) {
+      tasksByRecipient.set(actorUid, ownTasks);
+    }
+  }
+
+  let sentRecipients = 0;
+  let notifiedTasksCount = 0;
+  let skippedDuplicates = 0;
+  const reminderType = isManual && isAdminActor ? 'manual_21h_unsettled' : 'daily_21h_unsettled';
+
+  for (const [recipientUid, recipientTasks] of tasksByRecipient.entries()) {
+    const freshTasks: Task[] = [];
+
+    for (const t of recipientTasks) {
+      const deliveryId = `u21_${recipientUid}_${t.id}_${todayISO}`
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 128);
+      try {
+        const snap = await getDoc(doc(db, 'reminderDeliveries', deliveryId));
+        if (snap.exists()) {
+          skippedDuplicates += 1;
+        } else {
+          freshTasks.push(t);
+        }
+      } catch {
+        // Ne pas interrompre si lecture individuelle transitoire échoue
+      }
+    }
+
+    if (freshTasks.length === 0) continue;
+
+    const unsettledArchived = freshTasks.filter((t) => t.paymentStatus === 'unsettled');
+    const awaitingFinal = freshTasks.filter((t) => t.paymentStatus !== 'unsettled');
+    const previewLines = freshTasks.slice(0, 6).map((t, idx) => {
+      const tag =
+        t.paymentStatus === 'unsettled'
+          ? 'Non soldée (archivée)'
+          : t.status === 'submitted'
+          ? 'Validée 1/2 — attente 2ème validation'
+          : 'En cours / non soldée';
+      return `${idx + 1}. ${t.title} (${t.ownerName}) — ${tag}`;
+    });
+
+    const summaryParts: string[] = [];
+    if (unsettledArchived.length > 0) {
+      summaryParts.push(`${unsettledArchived.length} marquée(s) « Non soldé »`);
+    }
+    if (awaitingFinal.length > 0) {
+      summaryParts.push(`${awaitingFinal.length} en attente de clôture/solde`);
+    }
+
+    const title = `Bilan 21h00 — ${freshTasks.length} tâche${freshTasks.length > 1 ? 's' : ''} non soldée${freshTasks.length > 1 ? 's' : ''} du jour`;
+    const bodyText =
+      `Bilan du ${todayISO} (21h00 Africa/Douala) — ${summaryParts.join(' · ')} :\n` +
+      `${previewLines.join('\n')}` +
+      (freshTasks.length > 6 ? `\n… et ${freshTasks.length - 6} autre(s) tâche(s).` : '');
+
+    const batch = writeBatch(db);
+    for (const t of freshTasks.slice(0, 400)) {
+      const deliveryId = `u21_${recipientUid}_${t.id}_${todayISO}`
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 128);
+      batch.set(doc(db, 'reminderDeliveries', deliveryId), {
+        userId: recipientUid,
+        taskId: t.id,
+        localDate: todayISO,
+        reminderType,
+        sentAt: serverTimestamp(),
+      });
+    }
+
+    batch.set(doc(collection(db, 'notifications')), {
+      recipientId: recipientUid,
+      type: 'unsettled_tasks_21h',
+      title: sanitizeText(title, 200),
+      message: sanitizeText(bodyText, 2000),
+      entityType: 'task',
+      entityId: freshTasks[0].id,
+      readAt: null,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      sentRecipients += 1;
+      notifiedTasksCount += freshTasks.length;
+
+      if (recipientUid === actorUid) {
+        await showSystemBrowserNotification(
+          title,
+          `${freshTasks.length} tâche(s) de la journée non soldée(s). Ouvrez WELLBORNE FLOW pour consulter la liste.`,
+          `u21_${todayISO}`
+        );
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
+    }
+  }
+
+  return { sentRecipients, notifiedTasksCount, skippedDuplicates };
 }

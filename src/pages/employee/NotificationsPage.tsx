@@ -46,12 +46,24 @@ export function NotificationsPage() {
     if (!notif.readAt) {
       await markNotificationRead(notif.id).catch(() => undefined);
     }
+    if (notif.type === 'unsettled_tasks_21h') {
+      if (profile?.role === 'admin') {
+        navigate('/validations?tab=unsettled');
+      } else {
+        navigate('/mes-taches?reglement=unsettled');
+      }
+      return;
+    }
+    if (notif.type === 'task_first_validated' && profile?.role === 'admin') {
+      navigate('/validations?tab=pending');
+      return;
+    }
     if (notif.entityType === 'message' || notif.entityId?.startsWith('dm_')) {
       navigate(notif.entityId ? `/messagerie?channel=${encodeURIComponent(notif.entityId)}` : '/messagerie');
     } else if (notif.entityType === 'task' && notif.entityId) {
       navigate(`/taches/${notif.entityId}`);
     } else if (notif.entityType === 'assignment') {
-      navigate(notif.type === 'work_submitted' ? '/validations' : '/mes-missions');
+      navigate(notif.type === 'work_submitted' || notif.type === 'task_first_validated' ? '/validations' : '/mes-missions');
     } else if (notif.entityType === 'mission') {
       navigate(profile?.role === 'employee' ? '/mes-missions' : '/toutes-les-missions');
     } else if (notif.entityType === 'report') {

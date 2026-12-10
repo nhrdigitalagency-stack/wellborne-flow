@@ -17,13 +17,16 @@ import {
   TaskLabelSelector,
 } from '../../components/tasks/TaskLabels';
 import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
+import { FinalValidationModal } from '../../components/tasks/FinalValidationModal';
 import {
   ConfirmDialog,
   Modal,
+  PaymentStatusBadge,
   PriorityLabel,
   ProgressBar,
   StatusLabel,
   TableSkeleton,
+  ValidationProgressBadge,
 } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -32,15 +35,18 @@ import { submitMissionWork } from '../../services/missions/missionService';
 import {
   addSubtask,
   addTaskComment,
+  finalizeTaskSecondValidation,
   removeSubtask,
   softDeleteTask,
+  submitTaskFirstValidation,
   subscribeTaskById,
   subscribeTaskComments,
   subscribeTaskSubtasks,
   toggleSubtaskCompletion,
   updatePersonalTaskDetails,
+  updateTaskSettlementStatus,
 } from '../../services/tasks/taskService';
-import type { Subtask, Task, TaskComment, TaskPriority, TaskStatus } from '../../types';
+import type { PaymentStatus, Subtask, Task, TaskComment, TaskPriority, TaskStatus } from '../../types';
 import { formatDateFR, formatTimestampFR, getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
 import { PRIORITY_LABELS, STATUS_LABELS } from '../../utils/taskUtils';
 
@@ -63,6 +69,8 @@ export function TaskDetailPage() {
 
   const [submitModalOpen, setSubmitModalOpen] = useState(false);
   const [submissionNote, setSubmissionNote] = useState('');
+  const [finalValidationModalOpen, setFinalValidationModalOpen] = useState(false);
+  const [settling, setSettling] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
 
@@ -265,19 +273,47 @@ export function TaskDetailPage() {
     }
   };
 
-  const handleSubmitMissionWork = async (e: React.FormEvent) => {
+  const handleSubmitFirstValidation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!task.assignmentId) return;
+    if (!profile || !task) return;
     setSaving(true);
     try {
-      await submitMissionWork(profile, task.assignmentId, task.id, task.progress, submissionNote);
+      if (task.source === 'mission' && task.assignmentId) {
+        await submitMissionWork(profile, task.assignmentId, task.id, task.progress, submissionNote);
+      } else {
+        await submitTaskFirstValidation(profile, task, submissionNote);
+      }
       setSubmitModalOpen(false);
       setSubmissionNote('');
-      showToast('Votre travail a été soumis au responsable pour validation.');
+      showToast(
+        '1ère validation (1/2) enregistrée avec succès. La tâche est transmise à l’administration pour 2ème validation finale et règlement.'
+      );
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Erreur de soumission', 'error');
+      showToast(err instanceof Error ? err.message : 'Erreur de validation', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleFinalizeSecondValidation = async (
+    targetTask: Task,
+    decision: 'approved' | 'changes_requested',
+    options: { paymentStatus?: PaymentStatus; reviewComment?: string }
+  ) => {
+    if (!profile) return;
+    await finalizeTaskSecondValidation(profile, targetTask, decision, options);
+  };
+
+  const handleQuickSettle = async () => {
+    if (!profile || !task) return;
+    setSettling(true);
+    try {
+      await updateTaskSettlementStatus(profile, task, 'settled');
+      showToast('Tâche marquée comme « Déjà payé / soldé » avec succès.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erreur de mise à jour', 'error');
+    } finally {
+      setSettling(false);
     }
   };
 
@@ -371,27 +407,44 @@ export function TaskDetailPage() {
                 Publier dans l’espace commun
               </button>
             )}
-            {isMissionTask && !isTerminal && task.status !== 'submitted' && (
+
+            {/* 1ère validation (1/2) : par le collaborateur assigné */}
+            {!isTerminal && task.status !== 'submitted' && (
               <button
                 type="button"
                 onClick={() => setSubmitModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] rounded-lg cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] rounded-lg cursor-pointer shadow-xs"
               >
                 <Send className="w-3.5 h-3.5" />
-                Soumettre pour validation
+                Valider mon travail (1ère validation 1/2)
               </button>
             )}
-            {!isMissionTask && !isTerminal && (
+
+            {/* 2ème validation finale (2/2) & Archivage : Administrateur */}
+            {isAdmin && task.status === 'submitted' && (
               <button
                 type="button"
-                onClick={() => handleStatusChange('completed')}
-                disabled={saving}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#16A36A] hover:bg-[#138a59] rounded-lg cursor-pointer"
+                onClick={() => setFinalValidationModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#16A36A] hover:bg-[#138a59] rounded-lg cursor-pointer shadow-xs"
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                Marquer terminée (100 %)
+                <CheckCircle2 className="w-4 h-4" />
+                2ème Validation finale & Archiver (Soldé / Non soldé)
               </button>
             )}
+
+            {/* Action de mise à jour du statut financier pour tâche archivée non soldée */}
+            {isAdmin && task.status === 'completed' && task.paymentStatus === 'unsettled' && (
+              <button
+                type="button"
+                disabled={settling}
+                onClick={handleQuickSettle}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-[#16A36A] hover:bg-[#138a59] rounded-lg cursor-pointer shadow-xs disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                {settling ? 'Enregistrement…' : 'Marquer Déjà payé / soldé'}
+              </button>
+            )}
+
             {!isMissionTask && !isTerminal && (
               <button
                 type="button"
@@ -414,6 +467,107 @@ export function TaskDetailPage() {
           peut la modifier.
         </div>
       )}
+
+      {/* Bandeau d'état du workflow de double validation et règlement */}
+      <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-xl p-5 shadow-xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100 dark:border-slate-800">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#172D4D] dark:text-slate-200">
+              Contrôle de validation (2 étapes)
+            </span>
+            <ValidationProgressBadge
+              status={task.status}
+              hasFirstValidation={Boolean(task.firstValidatedBy)}
+              hasSecondValidation={Boolean(task.secondValidatedBy)}
+            />
+          </div>
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-[#667085] dark:text-slate-400">Statut financier :</span>
+            <PaymentStatusBadge
+              paymentStatus={task.paymentStatus}
+              archived={task.status === 'completed'}
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          {/* Étape 1 : Collaborateur */}
+          <div
+            className={`p-3.5 rounded-lg border space-y-1.5 ${
+              task.firstValidatedBy || task.status === 'submitted' || task.status === 'completed'
+                ? 'bg-blue-50/60 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900/40 text-[#172D4D] dark:text-slate-200'
+                : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 text-[#667085] dark:text-slate-400'
+            }`}
+          >
+            <div className="flex items-center justify-between font-bold">
+              <span className="flex items-center gap-1.5">
+                <span className="w-5 h-5 rounded-full bg-[#3578C8] text-white flex items-center justify-center text-[10px]">
+                  1
+                </span>
+                1ère validation (Collaborateur)
+              </span>
+              {task.firstValidatedBy || task.status === 'submitted' || task.status === 'completed' ? (
+                <span className="text-[#3578C8] font-bold">Validée (1/2)</span>
+              ) : (
+                <span className="text-slate-400">À effectuer</span>
+              )}
+            </div>
+            <p className="text-[11px] text-[#667085] dark:text-slate-400">
+              {task.firstValidatedByName
+                ? `Effectuée par ${task.firstValidatedByName} le ${formatTimestampFR(task.firstValidatedAt)}`
+                : `Par le responsable assigné (${task.ownerName}) une fois le travail achevé.`}
+            </p>
+            {task.submissionNote && (
+              <p className="text-[11px] italic text-[#172D4D] dark:text-slate-300 pt-1">
+                Note : « {task.submissionNote} »
+              </p>
+            )}
+          </div>
+
+          {/* Étape 2 : Administrateur */}
+          <div
+            className={`p-3.5 rounded-lg border space-y-1.5 ${
+              task.status === 'completed'
+                ? 'bg-emerald-50/60 dark:bg-emerald-950/30 border-emerald-200 dark:border-emerald-900/40 text-emerald-950 dark:text-slate-200'
+                : task.status === 'changes_requested'
+                ? 'bg-red-50/60 dark:bg-red-950/30 border-red-200 dark:border-red-900/40 text-red-900 dark:text-red-200'
+                : task.status === 'submitted'
+                ? 'bg-amber-50/60 dark:bg-amber-950/30 border-amber-200 dark:border-amber-900/40 text-amber-900 dark:text-amber-200'
+                : 'bg-slate-50 dark:bg-slate-800/40 border-slate-200 dark:border-slate-700/60 text-[#667085] dark:text-slate-400'
+            }`}
+          >
+            <div className="flex items-center justify-between font-bold">
+              <span className="flex items-center gap-1.5">
+                <span className="w-5 h-5 rounded-full bg-[#172D4D] dark:bg-slate-600 text-white flex items-center justify-center text-[10px]">
+                  2
+                </span>
+                2ème validation & Règlement (Admin)
+              </span>
+              {task.status === 'completed' ? (
+                <span className="text-[#16A36A] font-bold">Validée (2/2) & Archivée</span>
+              ) : task.status === 'changes_requested' ? (
+                <span className="text-[#DC4545] font-bold">Corrections</span>
+              ) : task.status === 'submitted' ? (
+                <span className="text-[#D97706] font-bold">En attente décision</span>
+              ) : (
+                <span className="text-slate-400">Verrouillée</span>
+              )}
+            </div>
+            <p className="text-[11px] text-[#667085] dark:text-slate-400">
+              {task.secondValidatedByName
+                ? `Clôturée par ${task.secondValidatedByName} le ${formatTimestampFR(
+                    task.secondValidatedAt || task.completedAt
+                  )}`
+                : 'Choix obligatoire entre « Déjà payé / soldé » et « Non soldé » avant archivage.'}
+            </p>
+            {task.reviewComment && (
+              <p className="text-[11px] italic text-[#172D4D] dark:text-slate-300 pt-1">
+                Observation : « {task.reviewComment} »
+              </p>
+            )}
+          </div>
+        </div>
+      </section>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         {/* Left Main Content */}
@@ -681,23 +835,36 @@ export function TaskDetailPage() {
                   id="status-select"
                   value={task.status}
                   disabled={saving || (!isAdmin && (isTerminal || task.status === 'submitted'))}
-                  onChange={(e) => handleStatusChange(e.target.value as TaskStatus)}
+                  onChange={(e) => {
+                    const nextVal = e.target.value as TaskStatus;
+                    if (nextVal === 'completed') {
+                      if (isAdmin) {
+                        setFinalValidationModalOpen(true);
+                      }
+                      return;
+                    }
+                    if (nextVal === 'submitted') {
+                      setSubmitModalOpen(true);
+                      return;
+                    }
+                    handleStatusChange(nextVal);
+                  }}
                   className="w-full px-3 py-2 text-xs border border-slate-200 dark:border-slate-700 rounded-lg bg-white dark:bg-[#0F172A] text-[#172D4D] dark:text-slate-100 disabled:opacity-60"
                 >
                   <option value="todo">À faire</option>
                   <option value="in_progress">En cours</option>
                   <option value="blocked">En attente / bloquée</option>
-                  <option value="submitted" disabled>
-                    Soumise pour validation
+                  <option value="submitted" disabled={isTerminal}>
+                    Soumettre (1ère validation 1/2)
                   </option>
                   <option value="changes_requested" disabled>
                     Corrections demandées
                   </option>
-                  {!isMissionTask ? (
-                    <option value="completed">Terminée</option>
+                  {isAdmin ? (
+                    <option value="completed">2ème Validation finale & Archiver (Admin)</option>
                   ) : (
                     <option value="completed" disabled>
-                      Terminée
+                      Terminée (réservé 2ème validation Admin)
                     </option>
                   )}
                   <option value="cancelled" disabled={!isAdmin}>
@@ -811,32 +978,34 @@ export function TaskDetailPage() {
         </aside>
       </div>
 
-      {/* Submit Mission Work Modal */}
+      {/* 1ère Validation (1/2) : Modal Collaborateur */}
       <Modal
         open={submitModalOpen}
-        title="Soumettre le travail pour validation"
+        title="1ère Validation du travail (1/2) — Collaborateur"
         onClose={() => setSubmitModalOpen(false)}
       >
-        <form onSubmit={handleSubmitMissionWork} className="space-y-4">
+        <form onSubmit={handleSubmitFirstValidation} className="space-y-4">
           <p className="text-sm text-[#667085] dark:text-slate-300">
-            Votre responsable recevra une notification immédiate pour examiner votre avancement et
-            approuver ou demander des corrections.
+            En validant votre travail (1/2), la tâche passe au statut « Soumise ». L’administrateur
+            recevra une alerte pour procéder à la 2ème validation finale (2/2) et attribuer le statut
+            de règlement (Déjà payé / soldé ou Non soldé) avant archivage.
           </p>
           <div>
             <label
               htmlFor="submission-note"
               className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5"
             >
-              Note de soumission / livrable
+              Note de soumission / livrable (obligatoire)
             </label>
             <textarea
               id="submission-note"
               rows={4}
               maxLength={2000}
               required
+              minLength={3}
               value={submissionNote}
               onChange={(e) => setSubmissionNote(e.target.value)}
-              placeholder="Décrivez ce qui a été réalisé, les liens ou remarques utiles pour la validation…"
+              placeholder="Décrivez ce qui a été réalisé, les livrables produits ou toute remarque utile pour la validation administrative…"
               className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100"
             />
           </div>
@@ -850,14 +1019,24 @@ export function TaskDetailPage() {
             </button>
             <button
               type="submit"
-              disabled={saving}
+              disabled={saving || submissionNote.trim().length < 3}
               className="px-4 py-2 text-sm font-semibold bg-[#172D4D] dark:bg-[#3578C8] text-white rounded-lg hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] cursor-pointer disabled:opacity-50"
             >
-              {saving ? 'Envoi…' : 'Confirmer la soumission'}
+              {saving ? 'Enregistrement…' : 'Valider mon travail (1/2)'}
             </button>
           </div>
         </form>
       </Modal>
+
+      {/* 2ème Validation finale (2/2) & Archivage : Modale Administrateur avec Soldé / Non soldé */}
+      <FinalValidationModal
+        open={finalValidationModalOpen}
+        task={task}
+        currentAdmin={profile}
+        onClose={() => setFinalValidationModalOpen(false)}
+        onSuccess={(msg) => showToast(msg, 'success')}
+        onFinalize={handleFinalizeSecondValidation}
+      />
 
       <LabelManagerModal open={labelModalOpen} onClose={() => setLabelModalOpen(false)} />
 

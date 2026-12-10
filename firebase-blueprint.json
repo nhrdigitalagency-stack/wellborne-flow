@@ -51,6 +51,7 @@
         "requirePersonalTaskApproval": { "type": "boolean" },
         "weeklyReportDay": { "type": "string", "enum": ["monday", "sunday"] },
         "weeklyReportTime": { "type": "string", "maxLength": 5, "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
+        "unsettledReminderTime": { "type": "string", "maxLength": 5, "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$" },
         "updatedBy": { "type": "string", "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -84,6 +85,18 @@
         "completedSubtaskCount": { "type": "number" },
         "completedAt": { "type": "string", "format": "date-time" },
         "deletedAt": { "type": "string", "format": "date-time" },
+        "firstValidatedBy": { "type": "string", "maxLength": 128 },
+        "firstValidatedByName": { "type": "string", "maxLength": 160 },
+        "firstValidatedAt": { "type": "string", "format": "date-time" },
+        "submissionNote": { "type": "string", "maxLength": 2000 },
+        "secondValidatedBy": { "type": "string", "maxLength": 128 },
+        "secondValidatedByName": { "type": "string", "maxLength": 160 },
+        "secondValidatedAt": { "type": "string", "format": "date-time" },
+        "reviewComment": { "type": "string", "maxLength": 2000 },
+        "paymentStatus": { "type": "string", "enum": ["settled", "unsettled"] },
+        "archivedAt": { "type": "string", "format": "date-time" },
+        "settledAt": { "type": "string", "format": "date-time" },
+        "settledBy": { "type": "string", "maxLength": 128 },
         "attachments": { "type": "array", "description": "Pièces jointes associées à la tâche (maximum 10)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -156,6 +169,9 @@
         "submissionNote": { "type": "string", "maxLength": 2000 },
         "reviewedAt": { "type": "string", "format": "date-time" },
         "reviewComment": { "type": "string", "maxLength": 2000 },
+        "paymentStatus": { "type": "string", "enum": ["settled", "unsettled"] },
+        "archivedAt": { "type": "string", "format": "date-time" },
+        "settledAt": { "type": "string", "format": "date-time" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -167,7 +183,7 @@
       "type": "object",
       "properties": {
         "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["mission_assigned", "mission_accepted", "mission_rejected", "task_due_soon", "task_overdue", "comment_added", "work_submitted", "work_approved", "changes_requested", "daily_reminder", "account_activated"] },
+        "type": { "type": "string", "enum": ["mission_assigned", "mission_accepted", "mission_rejected", "task_due_soon", "task_overdue", "comment_added", "work_submitted", "work_approved", "changes_requested", "daily_reminder", "account_activated", "task_first_validated", "task_final_validated", "task_settlement_updated", "unsettled_tasks_21h"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "entityType": { "type": "string", "enum": ["task", "mission", "assignment", "report", "account", "message"] },
@@ -233,7 +249,7 @@
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "localDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "reminderType": { "type": "string", "enum": ["daily_20h", "manual_admin"] },
+        "reminderType": { "type": "string", "enum": ["daily_20h", "manual_admin", "daily_21h_unsettled", "manual_21h_unsettled"] },
         "sentAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "taskId", "localDate", "reminderType", "sentAt"]

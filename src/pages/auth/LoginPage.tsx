@@ -9,6 +9,7 @@ import {
   translateFirebaseAuthError,
 } from '../../services/auth/authService';
 import { clearPendingAuthRedirect, getRestorableRoute } from '../../utils/routePersistence';
+import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { AuthShell } from './AuthShell';
 
 export function LoginPage() {
@@ -205,6 +206,8 @@ export function LoginPage() {
           Créer un compte collaborateur
         </Link>
       </p>
+
+      <PWAInstallButton variant="login" />
     </AuthShell>
   );
 }

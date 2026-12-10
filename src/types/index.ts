@@ -45,6 +45,7 @@ export interface OrganizationSettings {
   companyName: string;
   timezone: string;
   reminderTime: string;
+  unsettledReminderTime?: string;
   requireAdminActivation: boolean;
   requirePersonalTaskApproval: boolean;
   weeklyReportDay: 'monday' | 'sunday';
@@ -66,6 +67,7 @@ export type TaskStatus =
 export type PublicationStatus = 'draft' | 'published';
 export type TaskSource = 'personal' | 'mission';
 export type ProgressMode = 'auto' | 'manual';
+export type PaymentStatus = 'settled' | 'unsettled';
 
 export type TaskLabelGroup = 'priority' | 'department' | 'project_type';
 export type TaskLabelColor = 'blue' | 'navy' | 'green' | 'amber' | 'red' | 'teal' | 'slate';
@@ -107,6 +109,18 @@ export interface Task {
   completedSubtaskCount: number;
   completedAt?: Timestamp | null;
   deletedAt?: Timestamp | null;
+  firstValidatedBy?: string | null;
+  firstValidatedByName?: string | null;
+  firstValidatedAt?: Timestamp | null;
+  submissionNote?: string | null;
+  secondValidatedBy?: string | null;
+  secondValidatedByName?: string | null;
+  secondValidatedAt?: Timestamp | null;
+  reviewComment?: string | null;
+  paymentStatus?: PaymentStatus | null;
+  archivedAt?: Timestamp | null;
+  settledAt?: Timestamp | null;
+  settledBy?: string | null;
   attachments?: Array<{
     id: string;
     name: string;
@@ -184,6 +198,9 @@ export interface MissionAssignment {
   submissionNote?: string | null;
   reviewedAt?: Timestamp | null;
   reviewComment?: string | null;
+  paymentStatus?: PaymentStatus | null;
+  archivedAt?: Timestamp | null;
+  settledAt?: Timestamp | null;
   createdAt: Timestamp;
   updatedAt: Timestamp;
 }
@@ -199,7 +216,11 @@ export type NotificationType =
   | 'work_approved'
   | 'changes_requested'
   | 'daily_reminder'
-  | 'account_activated';
+  | 'account_activated'
+  | 'task_first_validated'
+  | 'task_final_validated'
+  | 'task_settlement_updated'
+  | 'unsettled_tasks_21h';
 
 export interface AppNotification {
   id: string;
@@ -250,6 +271,8 @@ export interface ReportTotals {
   submissionsCount: number;
   approvedCount: number;
   averageActiveProgress: number;
+  tasksSettledCount?: number;
+  tasksUnsettledCount?: number;
 }
 
 export interface ChatAttachment {

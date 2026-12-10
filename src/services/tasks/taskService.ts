@@ -12,6 +12,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type {
+  PaymentStatus,
   PublicationStatus,
   Subtask,
   Task,
@@ -22,7 +23,13 @@ import type {
 } from '../../types';
 import { clampManualProgress, computeAutoProgress, sanitizeText } from '../../utils/taskUtils';
 import { recordAuditLog } from '../audit/auditService';
-import { db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase/config';
+import {
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  handleFirestoreError,
+  logFirestoreError,
+  OperationType,
+} from '../firebase/config';
 import { createNotification } from '../notifications/notificationService';
 
 export interface CreateTaskInput {
@@ -200,20 +207,17 @@ export async function updatePersonalTaskDetails(
   }
 
   if (updates.status !== undefined) {
-    // Sécurité métier : une tâche issue de mission ne peut jamais être clôturée directement par l'employé
-    if (task.source === 'mission' && updates.status === 'completed' && actor.role === 'employee') {
-      throw new Error('Une tâche de mission doit être soumise et validée par un responsable.');
+    // Sécurité métier : aucune tâche ne peut être archivée/complétée directement sans la 2ème validation Admin
+    if (updates.status === 'completed') {
+      throw new Error(
+        'La clôture et l’archivage requièrent la double validation : 1ère validation par le collaborateur puis validation finale (soldée ou non soldée) par l’administrateur.'
+      );
     }
     patch.status = updates.status;
-    if (updates.status === 'completed') {
-      patch.progress = 100;
-      patch.completedAt = serverTimestamp();
-    }
   }
 
   if (updates.progress !== undefined && task.progressMode === 'manual') {
-    const isCompleted = (updates.status ?? task.status) === 'completed';
-    patch.progress = clampManualProgress(updates.progress, isCompleted);
+    patch.progress = clampManualProgress(updates.progress, false);
     if (!updates.status && patch.progress && Number(patch.progress) > 0 && task.status === 'todo') {
       patch.status = 'in_progress';
     }
@@ -256,9 +260,7 @@ export async function updatePersonalTaskDetails(
       actorUid: actor.uid,
       actorName: fullName,
       action:
-        updates.status === 'completed'
-          ? 'task_completed'
-          : updates.publicationStatus === 'published' && task.publicationStatus === 'draft'
+        updates.publicationStatus === 'published' && task.publicationStatus === 'draft'
           ? 'task_published'
           : 'task_updated',
       entityType: 'task',
@@ -271,6 +273,299 @@ export async function updatePersonalTaskDetails(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+function isActorAdmin(actor: UserPrivate): boolean {
+  return (
+    actor.role === 'admin' ||
+    actor.email.trim().toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+  );
+}
+
+/**
+ * 1ère validation par le collaborateur propriétaire de la tâche (personnelle ou reçue via mission).
+ * Publie automatiquement un éventuel brouillon personnel afin que l'Administrateur / Super Administrateur
+ * puisse effectuer la 2ème validation avant archivage.
+ */
+export async function submitTaskFirstValidation(
+  actor: UserPrivate,
+  task: Task,
+  submissionNote: string,
+  adminRecipientIds: string[] = []
+): Promise<void> {
+  if (task.ownerId !== actor.uid) {
+    throw new Error('Seul le collaborateur titulaire de la tâche peut effectuer la 1ère validation.');
+  }
+  if (task.status === 'completed' || task.status === 'cancelled') {
+    throw new Error('Cette tâche est déjà clôturée ou annulée.');
+  }
+
+  const fullName = `${actor.firstName} ${actor.lastName}`.trim();
+  const cleanNote = sanitizeText(
+    submissionNote || 'Travail terminé par le collaborateur — en attente de 2ème validation administrateur.',
+    2000
+  );
+  const nextProgress =
+    task.progressMode === 'auto'
+      ? Math.min(99, Math.max(0, task.progress || 0))
+      : Math.max(90, Math.min(99, task.progress || 90));
+  const now = serverTimestamp();
+
+  try {
+    const batch = writeBatch(db);
+    const taskPatch: Record<string, unknown> = {
+      status: 'submitted',
+      progress: nextProgress,
+      firstValidatedBy: actor.uid,
+      firstValidatedByName: sanitizeText(fullName, 160),
+      firstValidatedAt: now,
+      submissionNote: cleanNote,
+      updatedAt: now,
+    };
+    if (task.source === 'personal' && task.publicationStatus !== 'published') {
+      taskPatch.publicationStatus = 'published';
+    }
+    batch.update(doc(db, 'tasks', task.id), taskPatch);
+
+    if (task.source === 'mission' && task.assignmentId) {
+      batch.update(doc(db, 'missionAssignments', task.assignmentId), {
+        workStatus: 'submitted',
+        progress: nextProgress,
+        submittedAt: now,
+        submissionNote: cleanNote,
+        updatedAt: now,
+      });
+    }
+
+    await batch.commit();
+
+    // Publier les sous-tâches si la tâche était en brouillon
+    if (task.source === 'personal' && task.publicationStatus === 'draft') {
+      const subSnap = await getDocs(
+        query(collection(db, 'tasks', task.id, 'subtasks'), where('ownerId', '==', task.ownerId))
+      );
+      if (!subSnap.empty) {
+        const subBatch = writeBatch(db);
+        subSnap.docs.forEach((s) => {
+          subBatch.update(s.ref, { publicationStatus: 'published' });
+        });
+        await subBatch.commit();
+      }
+    }
+
+    // Notifier les administrateurs pour la 2ème validation avant archivage
+    const uniqueTargets = new Set(
+      adminRecipientIds.filter((uid) => Boolean(uid) && uid !== actor.uid)
+    );
+    if (task.createdBy && task.createdBy !== actor.uid) {
+      uniqueTargets.add(task.createdBy);
+    }
+    for (const recipientId of uniqueTargets) {
+      await createNotification({
+        recipientId,
+        type: 'task_first_validated',
+        title: `1ère validation (1/2) effectuée : ${sanitizeText(task.title, 120)}`,
+        message: `${fullName} a validé son travail (1/2). En attente de votre 2ème validation administrateur (Déjà payé / soldé ou Non soldé) avant archivage. Note : ${cleanNote.slice(0, 140)}`,
+        entityType: 'task',
+        entityId: task.id,
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName: fullName,
+      action: 'task_first_validated',
+      entityType: 'task',
+      entityId: task.id,
+      metadata: {
+        source: task.source,
+        assignmentId: task.assignmentId || null,
+        note: cleanNote,
+      },
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tasks/${task.id}`);
+  }
+}
+
+/**
+ * 2ème validation finale avant archivage (réservée exclusivement à l'Administrateur / Super Administrateur)
+ * avec choix obligatoire entre `settled` ("Déjà payé / soldé") et `unsettled` ("Non soldé"),
+ * ou demande de corrections (`changes_requested`).
+ */
+export async function finalizeTaskSecondValidation(
+  actor: UserPrivate,
+  task: Task,
+  decision: 'approved' | 'changes_requested',
+  options: {
+    paymentStatus?: PaymentStatus;
+    reviewComment?: string;
+  }
+): Promise<void> {
+  const isAdminActor = isActorAdmin(actor);
+  if (decision === 'approved' && !isAdminActor) {
+    throw new Error(
+      'Seul un Administrateur / Super Administrateur peut effectuer la 2ème validation finale et archiver une tâche.'
+    );
+  }
+  if (decision === 'approved' && !options.paymentStatus) {
+    throw new Error(
+      'Veuillez cocher « Déjà payé / soldé » ou « Non soldé » avant de valider définitivement la tâche.'
+    );
+  }
+
+  const cleanComment = sanitizeText(options.reviewComment || '', 2000);
+  if (decision === 'changes_requested' && cleanComment.length < 3) {
+    throw new Error('Veuillez préciser les corrections attendues.');
+  }
+
+  const actorName = `${actor.firstName} ${actor.lastName}`.trim();
+  const now = serverTimestamp();
+
+  try {
+    const batch = writeBatch(db);
+    if (decision === 'approved') {
+      const paymentStatus = options.paymentStatus as PaymentStatus;
+      batch.update(doc(db, 'tasks', task.id), {
+        status: 'completed',
+        progress: 100,
+        completedAt: now,
+        archivedAt: now,
+        secondValidatedBy: actor.uid,
+        secondValidatedByName: sanitizeText(actorName, 160),
+        secondValidatedAt: now,
+        reviewComment: cleanComment || '2ème validation finale effectuée — tâche archivée.',
+        paymentStatus,
+        settledAt: paymentStatus === 'settled' ? now : null,
+        settledBy: paymentStatus === 'settled' ? actor.uid : null,
+        updatedAt: now,
+      });
+
+      if (task.assignmentId) {
+        batch.update(doc(db, 'missionAssignments', task.assignmentId), {
+          workStatus: 'approved',
+          progress: 100,
+          reviewedAt: now,
+          reviewComment: cleanComment || '2ème validation finale effectuée.',
+          paymentStatus,
+          archivedAt: now,
+          settledAt: paymentStatus === 'settled' ? now : null,
+          updatedAt: now,
+        });
+      }
+    } else {
+      batch.update(doc(db, 'tasks', task.id), {
+        status: 'changes_requested',
+        reviewComment: cleanComment,
+        updatedAt: now,
+      });
+
+      if (task.assignmentId) {
+        batch.update(doc(db, 'missionAssignments', task.assignmentId), {
+          workStatus: 'changes_requested',
+          progress: Math.min(95, task.progress),
+          reviewedAt: now,
+          reviewComment: cleanComment,
+          updatedAt: now,
+        });
+      }
+    }
+
+    await batch.commit();
+
+    if (task.ownerId && task.ownerId !== actor.uid) {
+      const paymentLabel =
+        options.paymentStatus === 'settled' ? 'Déjà payé / soldé' : 'Non soldé';
+      await createNotification({
+        recipientId: task.ownerId,
+        type: decision === 'approved' ? 'task_final_validated' : 'changes_requested',
+        title:
+          decision === 'approved'
+            ? `Tâche validée (2/2) & archivée : ${sanitizeText(task.title, 120)}`
+            : `Corrections demandées : ${sanitizeText(task.title, 120)}`,
+        message:
+          decision === 'approved'
+            ? `${actorName} a effectué la 2ème validation finale. Statut financier : ${paymentLabel}. ${cleanComment}`
+            : `${actorName} demande des ajustements avant validation finale : ${cleanComment}`,
+        entityType: 'task',
+        entityId: task.id,
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName,
+      action:
+        decision === 'approved' ? 'task_second_validated_archived' : 'task_changes_requested',
+      entityType: 'task',
+      entityId: task.id,
+      metadata: {
+        source: task.source,
+        paymentStatus: options.paymentStatus || null,
+        comment: cleanComment,
+      },
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tasks/${task.id}`);
+  }
+}
+
+/**
+ * Permet à l'Administrateur / Super Administrateur de classer ultérieurement une tâche archivée
+ * comme « Déjà payé / soldé » ou « Non soldé ».
+ */
+export async function updateTaskSettlementStatus(
+  adminActor: UserPrivate,
+  task: Task,
+  paymentStatus: PaymentStatus
+): Promise<void> {
+  if (!isActorAdmin(adminActor)) {
+    throw new Error('Seul un administrateur peut modifier le statut de règlement d’une tâche archivée.');
+  }
+
+  const adminName = `${adminActor.firstName} ${adminActor.lastName}`.trim();
+  const now = serverTimestamp();
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'tasks', task.id), {
+      paymentStatus,
+      settledAt: paymentStatus === 'settled' ? now : null,
+      settledBy: paymentStatus === 'settled' ? adminActor.uid : null,
+      updatedAt: now,
+    });
+    if (task.assignmentId) {
+      batch.update(doc(db, 'missionAssignments', task.assignmentId), {
+        paymentStatus,
+        settledAt: paymentStatus === 'settled' ? now : null,
+        updatedAt: now,
+      });
+    }
+    await batch.commit();
+
+    if (task.ownerId && task.ownerId !== adminActor.uid) {
+      const label = paymentStatus === 'settled' ? 'Déjà payé / soldé' : 'Non soldé';
+      await createNotification({
+        recipientId: task.ownerId,
+        type: 'task_settlement_updated',
+        title: `Statut de règlement mis à jour : ${sanitizeText(task.title, 120)}`,
+        message: `${adminName} a classé cette tâche archivée comme « ${label} ».`,
+        entityType: 'task',
+        entityId: task.id,
+      });
+    }
+
+    await recordAuditLog({
+      actorUid: adminActor.uid,
+      actorName: adminName,
+      action: 'task_settlement_updated',
+      entityType: 'task',
+      entityId: task.id,
+      metadata: { paymentStatus },
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `tasks/${task.id}`);
   }
 }
 

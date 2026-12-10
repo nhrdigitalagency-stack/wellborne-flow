@@ -161,13 +161,13 @@ export const POSITIVE_ACCESS_TESTS: SecurityTestCase[] = [
   },
   {
     id: 'A03',
-    name: 'Responsable approuve une soumission de mission',
-    actor: 'manager',
+    name: 'Administrateur effectue la 2ème validation finale d’une mission avec statut de règlement',
+    actor: 'admin',
     operation: 'update',
     path: '/missionAssignments/m1_emp_001',
-    payload: { workStatus: 'approved', progress: 100 },
+    payload: { workStatus: 'approved', progress: 100, paymentStatus: 'settled' },
     expected: 'ALLOW',
-    pillar: 'Manager Approval Flow',
+    pillar: 'Admin 2nd Validation & Settlement',
   },
   {
     id: 'A04',

@@ -6,8 +6,10 @@
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/layout/AppLayout';
+import { OfflineIndicator } from './components/pwa/OfflineIndicator';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { PWAProvider } from './context/PWAContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { ToastProvider } from './context/ToastContext';
 import { WorkspaceProvider } from './context/WorkspaceContext';
@@ -62,12 +64,14 @@ function HomeRedirect() {
 export default function App() {
   return (
     <ThemeProvider>
-      <ErrorBoundary>
-        <BrowserRouter>
-          <AuthProvider>
-            <WorkspaceProvider>
-              <ToastProvider>
-                <Routes>
+      <PWAProvider>
+        <ErrorBoundary>
+          <BrowserRouter>
+            <AuthProvider>
+              <WorkspaceProvider>
+                <ToastProvider>
+                  <OfflineIndicator />
+                  <Routes>
                 {/* Public Auth Routes */}
                 <Route path="/connexion" element={<LoginPage />} />
                 <Route path="/inscription" element={<RegisterPage />} />
@@ -212,11 +216,12 @@ export default function App() {
                 <Route path="/" element={<HomeRedirect />} />
                 <Route path="*" element={<HomeRedirect />} />
                 </Routes>
-              </ToastProvider>
-            </WorkspaceProvider>
-          </AuthProvider>
-        </BrowserRouter>
-      </ErrorBoundary>
+                </ToastProvider>
+              </WorkspaceProvider>
+            </AuthProvider>
+          </BrowserRouter>
+        </ErrorBoundary>
+      </PWAProvider>
     </ThemeProvider>
   );
 }

@@ -16,7 +16,10 @@ setGlobalOptions({
   maxInstances: 10,
 });
 
-export { sendDailyEveningReminders } from './reminders/dailyReminder';
+export {
+  sendDailyEveningReminders,
+  sendDailyUnsettled21hReminders,
+} from './reminders/dailyReminder';
 export { generateWeeklyReports } from './reports/weeklyReport';
 export {
   onMissionAssignmentCreated,

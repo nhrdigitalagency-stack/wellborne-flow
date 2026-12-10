@@ -4,6 +4,7 @@ import type {
   AcceptanceStatus,
   AccountStatus,
   MissionAssignment,
+  PaymentStatus,
   ReportTotals,
   Task,
   TaskPriority,
@@ -54,9 +55,9 @@ export const STATUS_LABELS: Record<TaskStatus, string> = {
   todo: 'À faire',
   in_progress: 'En cours',
   blocked: 'En attente / bloquée',
-  submitted: 'Soumise pour validation',
+  submitted: 'Validée (1/2) — Attente Admin',
   changes_requested: 'Corrections demandées',
-  completed: 'Terminée',
+  completed: 'Terminée & Archivée (2/2)',
   cancelled: 'Annulée',
 };
 
@@ -70,6 +71,17 @@ export const STATUS_TEXT_CLASS: Record<TaskStatus, string> = {
   cancelled: 'text-[#94A3B8] dark:text-slate-500 line-through',
 };
 
+export const PAYMENT_STATUS_LABELS: Record<PaymentStatus, string> = {
+  settled: 'Déjà payé / soldé',
+  unsettled: 'Non soldé',
+};
+
+export function formatPaymentStatusLabel(status?: PaymentStatus | null): string {
+  if (status === 'settled') return PAYMENT_STATUS_LABELS.settled;
+  if (status === 'unsettled') return PAYMENT_STATUS_LABELS.unsettled;
+  return 'En attente de règlement';
+}
+
 export const ACCEPTANCE_LABELS: Record<AcceptanceStatus, string> = {
   pending: 'En attente de réponse',
   accepted: 'Acceptée',
@@ -80,9 +92,9 @@ export const WORK_STATUS_LABELS: Record<WorkStatus, string> = {
   not_started: 'Non démarrée',
   in_progress: 'En cours',
   blocked: 'Bloquée',
-  submitted: 'Soumise pour validation',
+  submitted: 'Validée 1/2 — Attente Admin',
   changes_requested: 'Corrections demandées',
-  approved: 'Validée',
+  approved: 'Validée 2/2 & Archivée',
 };
 
 /**
@@ -187,6 +199,9 @@ export function computeReportMetrics(
       ? Math.round(activeTasks.reduce((sum, t) => sum + (t.progress || 0), 0) / activeTasks.length)
       : 0;
 
+  const tasksSettledCount = completedInPeriod.filter((t) => t.paymentStatus === 'settled').length;
+  const tasksUnsettledCount = completedInPeriod.filter((t) => t.paymentStatus === 'unsettled').length;
+
   // Formule officielle documentée : tâches attendues terminées / tâches attendues × 100
   const completionRate =
     expectedTasks.length > 0
@@ -212,8 +227,66 @@ export function computeReportMetrics(
       submissionsCount,
       approvedCount,
       averageActiveProgress,
+      tasksSettledCount,
+      tasksUnsettledCount,
     },
     completionRate,
+  };
+}
+
+/**
+ * Sélectionne les tâches de la journée (`todayISO`) qui n'ont pas encore été soldées
+ * (soit archivées en "Non soldé", soit non encore clôturées/soldées ce jour).
+ */
+export function selectTodayUnsettledTasks(
+  tasks: Task[],
+  todayISO: string = getTodayDoualaISO()
+): {
+  unsettledMarked: Task[];
+  pendingFinalValidation: Task[];
+  allUnsettledToday: Task[];
+  settledTodayCount: number;
+  unsettledArchivedCount: number;
+  unsettledActiveCount: number;
+} {
+  const isTodayTask = (t: Task): boolean => {
+    if (t.deletedAt || t.status === 'cancelled') return false;
+    const createdDay = timestampToDoualaISO(t.createdAt);
+    const completedDay = timestampToDoualaISO(t.completedAt);
+    const secondDay = timestampToDoualaISO(t.secondValidatedAt);
+    const firstDay = timestampToDoualaISO(t.firstValidatedAt);
+    return (
+      t.plannedDate?.slice(0, 10) === todayISO ||
+      t.dueAt?.slice(0, 10) === todayISO ||
+      createdDay === todayISO ||
+      completedDay === todayISO ||
+      secondDay === todayISO ||
+      firstDay === todayISO
+    );
+  };
+
+  const todayTasks = tasks.filter((t) => isTodayTask(t));
+  const settledTodayCount = todayTasks.filter((t) => t.paymentStatus === 'settled').length;
+  const todayNotSettled = todayTasks.filter((t) => t.paymentStatus !== 'settled');
+  const unsettledMarked = todayNotSettled.filter((t) => t.paymentStatus === 'unsettled');
+  const pendingFinalValidation = todayNotSettled.filter((t) => t.paymentStatus !== 'unsettled');
+
+  const allUnsettledToday = [...unsettledMarked, ...pendingFinalValidation].sort((a, b) => {
+    const score = (t: Task) =>
+      t.paymentStatus === 'unsettled' ? 0 : t.status === 'submitted' ? 1 : 2;
+    return score(a) - score(b);
+  });
+
+  const unsettledArchivedCount = unsettledMarked.filter((t) => t.status === 'completed' || !!t.archivedAt).length;
+  const unsettledActiveCount = allUnsettledToday.length - unsettledArchivedCount;
+
+  return {
+    unsettledMarked,
+    pendingFinalValidation,
+    allUnsettledToday,
+    settledTodayCount,
+    unsettledArchivedCount,
+    unsettledActiveCount,
   };
 }
 
@@ -243,6 +316,7 @@ export interface ReportCsvTaskRow {
   labels: string[];
   priority: TaskPriority;
   status: TaskStatus;
+  paymentStatus?: PaymentStatus | null;
   plannedDate?: string | null;
   dueAt: string;
   progress: number;
@@ -365,6 +439,7 @@ export function buildReportCsvContent(
       'Étiquettes',
       'Priorité',
       'Statut',
+      'Règlement',
       'Planifiée le',
       'Échéance',
       'En retard',
@@ -378,6 +453,7 @@ export function buildReportCsvContent(
         task.labels.join(', '),
         PRIORITY_LABELS[task.priority],
         STATUS_LABELS[task.status],
+        formatPaymentStatusLabel(task.paymentStatus),
         task.plannedDate ? formatDateFR(task.plannedDate) : '',
         formatDateFR(task.dueAt),
         task.overdue ? 'Oui' : 'Non',
@@ -500,6 +576,7 @@ export function buildReportCsvContent(
       'Étiquettes',
       'Priorité',
       'Statut',
+      'Règlement',
       'Planifiée le',
       'Échéance',
       'En retard',
@@ -513,6 +590,7 @@ export function buildReportCsvContent(
         task.labels.join(', '),
         PRIORITY_LABELS[task.priority],
         STATUS_LABELS[task.status],
+        formatPaymentStatusLabel(task.paymentStatus),
         task.plannedDate ? formatDateFR(task.plannedDate) : '',
         formatDateFR(task.dueAt),
         task.overdue ? 'Oui' : 'Non',
@@ -592,6 +670,7 @@ export interface ReportPdfKeyTask {
   title: string;
   ownerName: string;
   status: TaskStatus;
+  paymentStatus?: PaymentStatus | null;
   priority: TaskPriority;
   dueAt: string;
   progress: number;
@@ -817,21 +896,22 @@ export function exportReportToPDF(
 
     autoTable(doc, {
       startY: nextY + 4,
-      head: [['Tâche', 'Responsable', 'Priorité', 'Statut', 'Échéance', 'Prog.']],
+      head: [['Tâche', 'Responsable', 'Priorité', 'Statut', 'Règlement', 'Échéance', 'Prog.']],
       body: options.keyTasks.map((t) => [
-        t.title.length > 44 ? `${t.title.slice(0, 41)}…` : t.title,
+        t.title.length > 38 ? `${t.title.slice(0, 35)}…` : t.title,
         t.ownerName,
         PRIORITY_LABELS[t.priority],
         t.overdue ? `${STATUS_LABELS[t.status]} (Retard)` : STATUS_LABELS[t.status],
+        formatPaymentStatusLabel(t.paymentStatus),
         formatDateFR(t.dueAt),
         `${t.progress} %`,
       ]),
       theme: 'striped',
       headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 8.5 },
-      bodyStyles: { fontSize: 8, textColor: [23, 45, 77] },
+      bodyStyles: { fontSize: 7.8, textColor: [23, 45, 77] },
       columnStyles: {
-        4: { halign: 'right' },
-        5: { halign: 'right', fontStyle: 'bold' },
+        5: { halign: 'right' },
+        6: { halign: 'right', fontStyle: 'bold' },
       },
       margin: { left: 14, right: 14, bottom: 20 },
     });
