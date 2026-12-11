@@ -26,6 +26,7 @@ import {
   isTaskOverdue,
   timestampToDoualaISO,
 } from '../../utils/dateUtils';
+import { resolveTaskDepartment } from '../../utils/filterUtils';
 import {
   computeReportMetrics,
   exportReportToCSV,
@@ -34,6 +35,8 @@ import {
   type ReportCsvDataset,
   type ReportCsvMissionRow,
   type ReportCsvTaskRow,
+  type ReportPdfFormat,
+  type ReportPdfKeyTask,
 } from '../../utils/taskUtils';
 
 type PeriodPreset = 'today' | 'prev_week' | 'current_week' | 'current_month' | 'custom';
@@ -68,9 +71,11 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
   const [periodEnd, setPeriodEnd] = useState(initialRange.end);
   const [saving, setSaving] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [pdfMenuOpen, setPdfMenuOpen] = useState(false);
   const [csvMenuOpen, setCsvMenuOpen] = useState(false);
   const [csvDelimiter, setCsvDelimiter] = useState<CsvDelimiter>(';');
   const csvMenuRef = useRef<HTMLDivElement>(null);
+  const pdfMenuRef = useRef<HTMLDivElement>(null);
 
   const safeStart = periodStart || initialRange.start;
   const safeEnd = periodEnd || safeStart;
@@ -79,14 +84,20 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
   const effectiveEnd = datesInverted ? safeStart : safeEnd;
 
   useEffect(() => {
-    if (!csvMenuOpen) return;
+    if (!csvMenuOpen && !pdfMenuOpen) return;
     const handleClickOutside = (event: MouseEvent) => {
       if (csvMenuRef.current && !csvMenuRef.current.contains(event.target as Node)) {
         setCsvMenuOpen(false);
       }
+      if (pdfMenuRef.current && !pdfMenuRef.current.contains(event.target as Node)) {
+        setPdfMenuOpen(false);
+      }
     };
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCsvMenuOpen(false);
+      if (event.key === 'Escape') {
+        setCsvMenuOpen(false);
+        setPdfMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
@@ -94,7 +105,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [csvMenuOpen]);
+  }, [csvMenuOpen, pdfMenuOpen]);
 
   const applyPreset = (p: PeriodPreset) => {
     setPreset(p);
@@ -217,28 +228,42 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
     }
   };
 
-  const keyTasksForPdf = useMemo(() => {
+  const allTasksForPdf = useMemo<ReportPdfKeyTask[]>(() => {
     const todayISO = getTodayDoualaISO();
     return reportTasks
       .filter((t) => {
         if (t.deletedAt || t.status === 'cancelled') return false;
         const dueDay = t.dueAt?.slice(0, 10) || '';
-        return dueDay >= effectiveStart && dueDay <= effectiveEnd;
+        const plannedDay = t.plannedDate?.slice(0, 10) || '';
+        const createdDay = timestampToDoualaISO(t.createdAt) || '';
+        return (
+          (dueDay >= effectiveStart && dueDay <= effectiveEnd) ||
+          (plannedDay >= effectiveStart && plannedDay <= effectiveEnd) ||
+          (createdDay >= effectiveStart && createdDay <= effectiveEnd)
+        );
       })
       .map((t) => ({
         title: t.title,
         ownerName: t.ownerName,
         status: t.status,
+        paymentStatus: t.paymentStatus ?? null,
         priority: t.priority,
         dueAt: t.dueAt,
         progress: t.progress,
         overdue: isTaskOverdue(t.dueAt, t.status, todayISO),
+        department: resolveTaskDepartment(t, teamDirectory, taskLabelMap) || undefined,
+        category: t.category,
       }))
-      .sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.dueAt.localeCompare(b.dueAt))
-      .slice(0, 15);
-  }, [reportTasks, effectiveStart, effectiveEnd]);
+      .sort((a, b) => Number(b.overdue) - Number(a.overdue) || a.dueAt.localeCompare(b.dueAt));
+  }, [reportTasks, effectiveStart, effectiveEnd, teamDirectory, taskLabelMap]);
 
-  const handleExportPDF = () => {
+  const keyTasksForPdf = useMemo<ReportPdfKeyTask[]>(
+    () => allTasksForPdf.slice(0, 15),
+    [allTasksForPdf]
+  );
+
+  const handleExportPDF = (format: ReportPdfFormat = 'complete') => {
+    setPdfMenuOpen(false);
     setExportingPdf(true);
     try {
       const filename = exportReportToPDF(
@@ -250,12 +275,14 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         completionRate,
         employeeBreakdown,
         {
+          format,
           companyName: orgSettings.companyName,
           generatedByName: profile ? `${profile.firstName} ${profile.lastName}` : undefined,
           keyTasks: keyTasksForPdf,
+          allTasks: allTasksForPdf,
         }
       );
-      showToast(`Bilan PDF généré et téléchargé (${filename}).`);
+      showToast(`Rapport PDF téléchargé (${filename}).`);
     } catch (err) {
       showToast(
         err instanceof Error ? err.message : 'Impossible de générer le bilan PDF.',
@@ -590,19 +617,87 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
               </div>
             )}
           </div>
-          <button
-            type="button"
-            onClick={handleExportPDF}
-            disabled={exportingPdf}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
-          >
-            {exportingPdf ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Download className="w-3.5 h-3.5" />
+          <div className="relative" ref={pdfMenuRef}>
+            <button
+              type="button"
+              onClick={() => setPdfMenuOpen((prev) => !prev)}
+              disabled={exportingPdf}
+              aria-expanded={pdfMenuOpen}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] rounded-lg cursor-pointer disabled:opacity-60 whitespace-nowrap"
+            >
+              {exportingPdf ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Download className="w-3.5 h-3.5" />
+              )}
+              Exporter en PDF
+              <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+            </button>
+
+            {pdfMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Options d’export PDF"
+                className="absolute right-0 mt-2 w-72 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg z-30 overflow-hidden"
+              >
+                <div className="px-3.5 py-2 border-b border-slate-100 dark:border-slate-800 bg-[#F4F6FA] dark:bg-[#0F172A]">
+                  <p className="text-[11px] font-semibold uppercase tracking-wide text-[#667085] dark:text-slate-400">
+                    Formats d’exportation PDF (A4)
+                  </p>
+                </div>
+                <div className="py-1 divide-y divide-slate-100 dark:divide-slate-800/80">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportPDF('complete')}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-[#F4F6FA] dark:hover:bg-slate-800/80 cursor-pointer"
+                  >
+                    <p className="text-xs font-semibold text-[#172D4D] dark:text-slate-100">
+                      Rapport officiel complet (.pdf)
+                    </p>
+                    <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                      KPIs, règlements, performance équipe et tâches clés
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportPDF('executive')}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-[#F4F6FA] dark:hover:bg-slate-800/80 cursor-pointer"
+                  >
+                    <p className="text-xs font-semibold text-[#172D4D] dark:text-slate-100">
+                      Synthèse exécutive — 1 page (.pdf)
+                    </p>
+                    <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                      Vue condensée calibrée sur 1 page A4 pour la direction
+                    </p>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => handleExportPDF('detailed_tasks')}
+                    disabled={allTasksForPdf.length === 0}
+                    className="w-full text-left px-3.5 py-2.5 hover:bg-[#F4F6FA] dark:hover:bg-slate-800/80 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-xs font-semibold text-[#172D4D] dark:text-slate-100">
+                        Bilan & liste complète des tâches (.pdf)
+                      </p>
+                      <span className="text-[11px] font-mono-num text-[#667085] dark:text-slate-400">
+                        {allTasksForPdf.length}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-[#667085] dark:text-slate-400 mt-0.5">
+                      Inclut toutes les tâches de la période avec statut financier
+                    </p>
+                  </button>
+                </div>
+              </div>
             )}
-            Exporter en PDF
-          </button>
+          </div>
           <button
             type="button"
             onClick={() => window.print()}

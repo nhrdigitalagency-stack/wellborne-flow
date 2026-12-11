@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Timestamp } from 'firebase/firestore';
-import type { Mission, MissionAssignment, Task, TaskLabel } from '../src/types';
+import type { Mission, MissionAssignment, Task, TaskLabel, UserPublic } from '../src/types';
 import {
   addDaysISO,
   getMonthGridISO,
@@ -11,6 +11,12 @@ import {
   isTaskOverdue,
   isTaskScheduledForToday,
 } from '../src/utils/dateUtils';
+import {
+  DEFAULT_FILTER_STATE,
+  applyCombinedTaskFilters,
+  getAvailableDepartments,
+  resolveTaskDepartment,
+} from '../src/utils/filterUtils';
 import {
   matchesKeywords,
   normalizeSearchText,
@@ -22,6 +28,7 @@ import {
   computeAutoProgress,
   computeReportMetrics,
   escapeCsvCell,
+  exportReportToPDF,
   formatPaymentStatusLabel,
   PAYMENT_STATUS_LABELS,
   sanitizeText,
@@ -864,6 +871,183 @@ runTest('Vérification statique de la règle de double validation et des 2 cases
   // Le rappel 21h00 daily_21h_unsettled est autorisé dans reminderDeliveries
   assert.match(rules, /'daily_21h_unsettled'/);
   assert.match(rules, /'manual_21h_unsettled'/);
+});
+
+// 10. Filtres combinés (Priorité + Département + Étiquettes personnalisées) & Export PDF multi-formats
+runTest('Filtrage combiné par priorité, département et multi-sélection d’étiquettes personnalisées', () => {
+  const users: UserPublic[] = [
+    {
+      uid: 'u1',
+      firstName: 'Alice',
+      lastName: 'Ndongo',
+      role: 'employee',
+      department: 'Finance & Comptabilité',
+      accountStatus: 'active',
+      workspaceVisibility: 'company',
+      updatedAt: fakeTimestamp('2026-12-01'),
+    },
+    {
+      uid: 'u2',
+      firstName: 'Paul',
+      lastName: 'Mbarga',
+      role: 'employee',
+      department: 'Opérations',
+      accountStatus: 'active',
+      workspaceVisibility: 'company',
+      updatedAt: fakeTimestamp('2026-12-01'),
+    },
+  ];
+
+  const labels: TaskLabel[] = [
+    {
+      id: 'lbl_audit',
+      name: 'Audit interne',
+      group: 'project_type',
+      color: 'blue',
+      workspaceVisibility: 'company',
+      createdBy: 'u1',
+      creatorName: 'Alice',
+      createdAt: fakeTimestamp('2026-12-01'),
+      updatedAt: fakeTimestamp('2026-12-01'),
+    },
+    {
+      id: 'lbl_q4',
+      name: 'Clôture Q4',
+      group: 'project_type',
+      color: 'amber',
+      workspaceVisibility: 'company',
+      createdBy: 'u1',
+      creatorName: 'Alice',
+      createdAt: fakeTimestamp('2026-12-01'),
+      updatedAt: fakeTimestamp('2026-12-01'),
+    },
+  ];
+  const labelMap = new Map(labels.map((l) => [l.id, l]));
+
+  const makeTask = (overrides: Partial<Task>): Task => ({
+    id: 't',
+    title: 'Tâche',
+    description: '',
+    ownerId: 'u1',
+    ownerName: 'Alice Ndongo',
+    createdBy: 'u1',
+    creatorName: 'Alice Ndongo',
+    source: 'personal',
+    publicationStatus: 'published',
+    status: 'in_progress',
+    priority: 'normal',
+    category: 'Administration',
+    startAt: '2026-12-01',
+    plannedDate: '2026-12-10',
+    dueAt: '2026-12-12',
+    progress: 20,
+    progressMode: 'manual',
+    subtaskCount: 0,
+    completedSubtaskCount: 0,
+    deletedAt: null,
+    createdAt: fakeTimestamp('2026-12-01'),
+    updatedAt: fakeTimestamp('2026-12-01'),
+    ...overrides,
+  });
+
+  const sampleTasks: Task[] = [
+    makeTask({ id: 't_match', title: 'Audit fiscal Q4', ownerId: 'u1', priority: 'urgent', labelIds: ['lbl_audit', 'lbl_q4'] }),
+    makeTask({ id: 't_wrong_prio', title: 'Audit normal', ownerId: 'u1', priority: 'normal', labelIds: ['lbl_audit', 'lbl_q4'] }),
+    makeTask({ id: 't_wrong_dept', title: 'Audit terrain', ownerId: 'u2', ownerName: 'Paul Mbarga', priority: 'urgent', labelIds: ['lbl_audit', 'lbl_q4'] }),
+    makeTask({ id: 't_missing_label', title: 'Déclaration TVA', ownerId: 'u1', priority: 'urgent', labelIds: ['lbl_audit'] }),
+  ];
+
+  assert.equal(resolveTaskDepartment(sampleTasks[0], users, labelMap), 'Finance & Comptabilité');
+  const depts = getAvailableDepartments(sampleTasks, users, labels);
+  assert.equal(depts.includes('Finance & Comptabilité'), true);
+  assert.equal(depts.includes('Opérations'), true);
+
+  const combined = applyCombinedTaskFilters(
+    sampleTasks,
+    {
+      ...DEFAULT_FILTER_STATE,
+      priority: 'urgent',
+      department: 'Finance & Comptabilité',
+      selectedLabelIds: ['lbl_audit', 'lbl_q4'],
+    },
+    { todayISO: '2026-12-10', userDirectory: users, labelMap }
+  );
+
+  assert.equal(combined.filteredTasks.length, 1);
+  assert.equal(combined.filteredTasks[0].id, 't_match');
+  assert.equal(combined.activeFilterCount, 4); // priority + department + 2 labels
+});
+
+runTest('Génération des 3 formats d’exportation PDF (complet, synthèse exécutive, détail des tâches)', () => {
+  const sampleTotals = {
+    tasksCreated: 5,
+    tasksPlanned: 5,
+    tasksExpectedInPeriod: 4,
+    tasksCompletedInPeriod: 3,
+    tasksCompletedOnTime: 2,
+    tasksCompletedLate: 1,
+    tasksActive: 1,
+    tasksOverdue: 0,
+    tasksDeferred: 0,
+    missionsReceived: 2,
+    missionsAccepted: 2,
+    missionsRejected: 0,
+    submissionsCount: 2,
+    approvedCount: 2,
+    averageActiveProgress: 50,
+    tasksSettledCount: 2,
+    tasksUnsettledCount: 1,
+  };
+  const breakdown = [
+    { name: 'Alice Ndongo', department: 'Finance', total: 5, completed: 3, overdue: 0, completionRate: 75 },
+  ];
+  const tasks = [
+    {
+      title: 'Rapport financier mensuel',
+      ownerName: 'Alice Ndongo',
+      status: 'completed' as const,
+      paymentStatus: 'settled' as const,
+      priority: 'high' as const,
+      dueAt: '2026-12-10',
+      progress: 100,
+      overdue: false,
+    },
+  ];
+
+  const completeFile = exportReportToPDF(
+    'Rapport collectif',
+    'Synthèse',
+    '2026-12-01',
+    '2026-12-31',
+    sampleTotals,
+    75,
+    breakdown,
+    { format: 'complete', keyTasks: tasks, allTasks: tasks }
+  );
+  const executiveFile = exportReportToPDF(
+    'Rapport collectif',
+    'Synthèse',
+    '2026-12-01',
+    '2026-12-31',
+    sampleTotals,
+    75,
+    breakdown,
+    { format: 'executive', keyTasks: tasks, allTasks: tasks }
+  );
+  const detailedFile = exportReportToPDF(
+    'Rapport collectif',
+    'Synthèse',
+    '2026-12-01',
+    '2026-12-31',
+    sampleTotals,
+    75,
+    breakdown,
+    { format: 'detailed_tasks', keyTasks: tasks, allTasks: tasks }
+  );
+
+  assert.equal(completeFile, 'wellborne-flow-bilan-2026-12-01-2026-12-31.pdf');
+  assert.equal(executiveFile, 'wellborne-flow-bilan-2026-12-01-2026-12-31-synthese-executive.pdf');
+  assert.equal(detailedFile, 'wellborne-flow-bilan-2026-12-01-2026-12-31-taches-detaillees.pdf');
 });
 
 console.log(`\nRésultat : ${passed} réussi(s), ${failed} échoué(s)\n`);

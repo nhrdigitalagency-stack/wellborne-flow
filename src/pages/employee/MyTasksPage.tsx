@@ -1,12 +1,8 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Columns3, LayoutGrid, List, Plus, Search, Tag } from 'lucide-react';
-import {
-  LABEL_GROUP_LABELS,
-  LABEL_GROUP_ORDER,
-  LabelManagerModal,
-  TaskLabelInlineList,
-} from '../../components/tasks/TaskLabels';
+import { Building2, Columns3, LayoutGrid, List, Plus, Tag } from 'lucide-react';
+import { CombinedTaskFilterBar } from '../../components/tasks/CombinedTaskFilterBar';
+import { LabelManagerModal, TaskLabelInlineList } from '../../components/tasks/TaskLabels';
 import {
   EmptyState,
   PaymentStatusBadge,
@@ -17,10 +13,16 @@ import {
   ValidationProgressBadge,
 } from '../../components/ui/Primitives';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import type { TaskLabel, TaskLabelGroup, TaskPriority, TaskStatus } from '../../types';
+import type { TaskPriority, TaskStatus } from '../../types';
 import { formatDateFR, getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
-import { getTaskLabelNames, matchesKeywords } from '../../utils/searchUtils';
-import { PRIORITY_LABELS, STATUS_LABELS, TASK_CATEGORIES } from '../../utils/taskUtils';
+import {
+  CombinedTaskFilterState,
+  DEFAULT_FILTER_STATE,
+  applyCombinedTaskFilters,
+  getAvailableDepartments,
+  resolveTaskDepartment,
+} from '../../utils/filterUtils';
+import { TASK_CATEGORIES } from '../../utils/taskUtils';
 
 type ViewMode = 'table' | 'cards' | 'kanban';
 const PAGE_SIZE = 12;
@@ -30,6 +32,7 @@ export function MyTasksPage() {
     myTasks,
     taskLabels,
     taskLabelMap,
+    teamDirectory,
     dataReady,
     globalSearchQuery,
     setGlobalSearchQuery,
@@ -38,86 +41,60 @@ export function MyTasksPage() {
   const initialStatus = searchParams.get('statut') || 'all';
   const initialPriority = searchParams.get('priorite') || 'all';
   const initialPayment = searchParams.get('reglement') || 'all';
+  const initialDepartment = searchParams.get('departement') || 'all';
+  const initialLabel = searchParams.get('etiquette') || 'all';
 
   const [viewMode, setViewMode] = useState<ViewMode>('table');
-  const [search, setSearch] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>(initialStatus);
-  const [priorityFilter, setPriorityFilter] = useState<string>(initialPriority);
-  const [categoryFilter, setCategoryFilter] = useState<string>('all');
-  const [paymentFilter, setPaymentFilter] = useState<string>(initialPayment);
-  const [labelFilter, setLabelFilter] = useState<string>('all');
-  const [pubFilter, setPubFilter] = useState<string>('all');
+  const [filters, setFilters] = useState<CombinedTaskFilterState>(() => ({
+    ...DEFAULT_FILTER_STATE,
+    status: initialStatus,
+    priority: initialPriority,
+    payment: initialPayment,
+    department: initialDepartment,
+    selectedLabelIds: initialLabel !== 'all' ? [initialLabel] : [],
+  }));
   const [sortBy, setSortBy] = useState<'dueAt' | 'updatedAt' | 'priority'>('dueAt');
   const [page, setPage] = useState(1);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
 
   const todayISO = getTodayDoualaISO();
 
-  const groupedLabels = useMemo(() => {
-    const map: Record<TaskLabelGroup, TaskLabel[]> = {
-      priority: [],
-      department: [],
-      project_type: [],
-    };
-    for (const l of taskLabels) {
-      if (map[l.group]) map[l.group].push(l);
-    }
-    return map;
-  }, [taskLabels]);
+  const availableDepartments = useMemo(
+    () => getAvailableDepartments(myTasks, teamDirectory, taskLabels),
+    [myTasks, teamDirectory, taskLabels]
+  );
+
+  const { filteredTasks: rawFilteredTasks, counts, activeFilterCount } = useMemo(
+    () =>
+      applyCombinedTaskFilters(myTasks, filters, {
+        todayISO,
+        globalSearchQuery,
+        userDirectory: teamDirectory,
+        labelMap: taskLabelMap,
+      }),
+    [myTasks, filters, todayISO, globalSearchQuery, teamDirectory, taskLabelMap]
+  );
 
   const filteredTasks = useMemo(() => {
-    const combinedQuery = `${globalSearchQuery} ${search}`.trim();
     const priorityRank: Record<TaskPriority, number> = { urgent: 0, high: 1, normal: 2, low: 3 };
+    return [...rawFilteredTasks].sort((a, b) => {
+      if (sortBy === 'priority') return priorityRank[a.priority] - priorityRank[b.priority];
+      if (sortBy === 'updatedAt') {
+        return (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0);
+      }
+      return (a.dueAt || '').localeCompare(b.dueAt || '');
+    });
+  }, [rawFilteredTasks, sortBy]);
 
-    return myTasks
-      .filter((t) => {
-        if (
-          combinedQuery &&
-          !matchesKeywords(combinedQuery, [
-            t.title,
-            t.description,
-            t.category,
-            t.ownerName,
-            ...getTaskLabelNames(t, taskLabelMap),
-          ])
-        ) {
-          return false;
-        }
-        if (statusFilter === 'overdue') {
-          if (!isTaskOverdue(t.dueAt, t.status, todayISO)) return false;
-        } else if (statusFilter !== 'all' && t.status !== statusFilter) {
-          return false;
-        }
-        if (priorityFilter !== 'all' && t.priority !== priorityFilter) return false;
-        if (categoryFilter !== 'all' && t.category !== categoryFilter) return false;
-        if (labelFilter !== 'all' && !(t.labelIds || []).includes(labelFilter)) return false;
-        if (pubFilter !== 'all' && t.publicationStatus !== pubFilter) return false;
-        if (paymentFilter === 'settled' && t.paymentStatus !== 'settled') return false;
-        if (paymentFilter === 'unsettled' && t.paymentStatus !== 'unsettled') return false;
-        if (paymentFilter === 'pending_review' && t.status === 'completed') return false;
-        return true;
-      })
-      .sort((a, b) => {
-        if (sortBy === 'priority') return priorityRank[a.priority] - priorityRank[b.priority];
-        if (sortBy === 'updatedAt') {
-          return (b.updatedAt?.toMillis?.() || 0) - (a.updatedAt?.toMillis?.() || 0);
-        }
-        return (a.dueAt || '').localeCompare(b.dueAt || '');
-      });
-  }, [
-    myTasks,
-    taskLabelMap,
-    search,
-    globalSearchQuery,
-    statusFilter,
-    priorityFilter,
-    categoryFilter,
-    paymentFilter,
-    labelFilter,
-    pubFilter,
-    sortBy,
-    todayISO,
-  ]);
+  const handleFilterChange = (next: CombinedTaskFilterState) => {
+    setFilters(next);
+    setPage(1);
+  };
+
+  const handleResetFilters = () => {
+    setFilters(DEFAULT_FILTER_STATE);
+    setPage(1);
+  };
 
   const totalPages = Math.max(1, Math.ceil(filteredTasks.length / PAGE_SIZE));
   const paginatedTasks = filteredTasks.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
@@ -142,7 +119,8 @@ export function MyTasksPage() {
           </h1>
           <p className="text-sm text-[#667085] dark:text-slate-400 mt-0.5">
             {filteredTasks.length} tâche{filteredTasks.length > 1 ? 's' : ''} affichée
-            {filteredTasks.length > 1 ? 's' : ''} · Tâches personnelles et missions acceptées
+            {filteredTasks.length > 1 ? 's' : ''} sur {myTasks.length} · Filtres combinés par
+            priorité, département et étiquettes
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
@@ -217,149 +195,22 @@ export function MyTasksPage() {
         </div>
       )}
 
-      {/* Filters Toolbar */}
-      <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-4 space-y-3">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
-          <div className="lg:col-span-2 relative">
-            <Search className="w-4 h-4 text-[#667085] dark:text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Rechercher par titre, description ou étiquette…"
-              aria-label="Rechercher une tâche"
-              className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 placeholder:text-[#667085] dark:placeholder:text-slate-500"
-            />
-          </div>
-
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filtrer par statut"
-            className="px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="all">Tous les statuts</option>
-            <option value="overdue">En retard</option>
-            {(Object.keys(STATUS_LABELS) as TaskStatus[]).map((st) => (
-              <option key={st} value={st}>
-                {STATUS_LABELS[st]}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={priorityFilter}
-            onChange={(e) => {
-              setPriorityFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filtrer par priorité"
-            className="px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="all">Toutes priorités</option>
-            {(Object.keys(PRIORITY_LABELS) as TaskPriority[]).map((p) => (
-              <option key={p} value={p}>
-                {PRIORITY_LABELS[p]}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={categoryFilter}
-            onChange={(e) => {
-              setCategoryFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filtrer par catégorie"
-            className="px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="all">Toutes catégories</option>
-            {TASK_CATEGORIES.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={labelFilter}
-            onChange={(e) => {
-              setLabelFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filtrer par étiquette personnalisée"
-            className="px-3 py-2 text-sm border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="all">Toutes étiquettes</option>
-            {LABEL_GROUP_ORDER.map((group) =>
-              groupedLabels[group].length > 0 ? (
-                <optgroup key={group} label={LABEL_GROUP_LABELS[group]}>
-                  {groupedLabels[group].map((l) => (
-                    <option key={l.id} value={l.id}>
-                      {l.name}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null
-            )}
-          </select>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          <select
-            value={paymentFilter}
-            onChange={(e) => {
-              setPaymentFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filtrer par statut financier"
-            className="px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="all">Tous les règlements</option>
-            <option value="settled">Déjà payé / soldé</option>
-            <option value="unsettled">Non soldé</option>
-            <option value="pending_review">En attente de clôture</option>
-          </select>
-          <select
-            value={pubFilter}
-            onChange={(e) => {
-              setPubFilter(e.target.value);
-              setPage(1);
-            }}
-            aria-label="Filtrer par publication"
-            className="px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="all">Toutes publications</option>
-            <option value="published">Publiées</option>
-            <option value="draft">Brouillons</option>
-          </select>
-          <select
-            value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as 'dueAt' | 'updatedAt' | 'priority')}
-            aria-label="Trier les tâches"
-            className="px-3 py-1.5 border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A]"
-          >
-            <option value="dueAt">Trier par échéance</option>
-            <option value="priority">Trier par priorité</option>
-            <option value="updatedAt">Plus récentes</option>
-          </select>
-          {labelFilter !== 'all' && (
-            <button
-              type="button"
-              onClick={() => setLabelFilter('all')}
-              className="text-[#3578C8] dark:text-blue-400 font-semibold hover:underline cursor-pointer"
-            >
-              Réinitialiser l’étiquette
-            </button>
-          )}
-        </div>
-      </div>
+      {/* Combined Filters Toolbar */}
+      <CombinedTaskFilterBar
+        filters={filters}
+        onChange={handleFilterChange}
+        onReset={handleResetFilters}
+        availableDepartments={availableDepartments}
+        taskLabels={taskLabels}
+        taskLabelMap={taskLabelMap}
+        counts={counts}
+        activeFilterCount={activeFilterCount}
+        showCategoryFilter
+        categories={TASK_CATEGORIES}
+        showPublicationFilter
+        sortBy={sortBy}
+        onSortChange={setSortBy}
+      />
 
       {/* Empty State */}
       {filteredTasks.length === 0 ? (
@@ -394,6 +245,7 @@ export function MyTasksPage() {
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-sm">
                 {paginatedTasks.map((task) => {
                   const overdue = isTaskOverdue(task.dueAt, task.status, todayISO);
+                  const dept = resolveTaskDepartment(task, teamDirectory, taskLabelMap);
                   return (
                     <tr
                       key={task.id}
@@ -406,8 +258,17 @@ export function MyTasksPage() {
                         >
                           {task.title}
                         </Link>
-                        <div className="text-xs text-[#667085] dark:text-slate-400 mt-0.5 flex items-center gap-1.5">
+                        <div className="text-xs text-[#667085] dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-1.5">
                           <span>{task.category}</span>
+                          {dept && dept !== task.category && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-0.5 text-[#172D4D] dark:text-slate-300 font-medium">
+                                <Building2 className="w-3 h-3 text-[#667085] dark:text-slate-400" />
+                                {dept}
+                              </span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span>
                             {task.publicationStatus === 'draft' ? 'Brouillon privé' : 'Publiée'}

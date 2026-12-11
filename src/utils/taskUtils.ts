@@ -675,12 +675,18 @@ export interface ReportPdfKeyTask {
   dueAt: string;
   progress: number;
   overdue: boolean;
+  department?: string;
+  category?: string;
 }
+
+export type ReportPdfFormat = 'complete' | 'executive' | 'detailed_tasks';
 
 export interface ReportPdfOptions {
   companyName?: string;
   generatedByName?: string;
+  format?: ReportPdfFormat;
   keyTasks?: ReportPdfKeyTask[];
+  allTasks?: ReportPdfKeyTask[];
 }
 
 /**
@@ -699,10 +705,17 @@ export function exportReportToPDF(
     completed: number;
     overdue: number;
     completionRate: number;
+    department?: string;
   }>,
   options?: ReportPdfOptions
 ): string {
-  const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const JsPdfCtor =
+    typeof jsPDF === 'function'
+      ? jsPDF
+      : (jsPDF as unknown as { jsPDF?: typeof jsPDF; default?: typeof jsPDF }).jsPDF ||
+        (jsPDF as unknown as { default: typeof jsPDF }).default;
+  const doc = new JsPdfCtor({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const format: ReportPdfFormat = options?.format || 'complete';
   const companyName = options?.companyName?.trim() || 'WELLBORNE FLOW';
   const generatedByName = options?.generatedByName?.trim();
   const generatedDate = new Intl.DateTimeFormat('fr-FR', {
@@ -723,7 +736,13 @@ export function exportReportToPDF(
   doc.text('WELLBORNE FLOW', 14, 12);
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9);
-  doc.text(`${companyName} — Bilan de performance (Africa/Douala)`, 14, 19);
+  const formatBadge =
+    format === 'executive'
+      ? ' · Synthèse Exécutive'
+      : format === 'detailed_tasks'
+      ? ' · Détail Opérationnel'
+      : ' · Rapport Officiel';
+  doc.text(`${companyName} — Bilan de performance${formatBadge} (Africa/Douala)`, 14, 19);
   doc.setFontSize(8.5);
   doc.setTextColor(214, 226, 245);
   doc.text(`Généré le ${generatedDate}${generatedByName ? ` par ${generatedByName}` : ''}`, 14, 25);
@@ -732,21 +751,21 @@ export function exportReportToPDF(
   doc.setTextColor(23, 45, 77);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(14);
-  doc.text(title, 14, 41);
+  doc.text(title, 14, 40);
 
   doc.setTextColor(102, 112, 133);
   doc.setFont('helvetica', 'normal');
-  doc.setFontSize(9.5);
+  doc.setFontSize(9.2);
   doc.text(
     `${subtitle} · Période : ${formatDateFR(periodStart)} au ${formatDateFR(periodEnd)}`,
     14,
-    47.5
+    46.5
   );
 
-  // 3. Bandeau synthétique 4 KPI exécutifs
+  // 3. Cartes KPI principales (4 blocs distincts)
   const kpiCards = [
     {
-      label: 'Taux de réalisation',
+      label: 'Taux officiel réalisation',
       value: `${completionRate} %`,
       sub: `${totals.tasksCompletedOnTime} à temps · ${totals.tasksCompletedLate} retard`,
       accent: completionRate >= 80 ? ([22, 163, 106] as const) : completionRate >= 50 ? ([53, 120, 200] as const) : ([217, 119, 6] as const),
@@ -760,14 +779,14 @@ export function exportReportToPDF(
     {
       label: 'Actives / En retard',
       value: `${totals.tasksActive} / ${totals.tasksOverdue}`,
-      sub: `Prog. moy. active : ${totals.averageActiveProgress} %`,
+      sub: `Prog. moy. : ${totals.averageActiveProgress} %`,
       accent: totals.tasksOverdue > 0 ? ([220, 69, 69] as const) : ([23, 45, 77] as const),
     },
     {
-      label: 'Missions validées',
-      value: `${totals.approvedCount} / ${totals.missionsReceived}`,
-      sub: `${totals.missionsAccepted} accept. · ${totals.missionsRejected} refus`,
-      accent: [53, 120, 200] as const,
+      label: 'Règlement financier',
+      value: `${totals.tasksSettledCount ?? 0} soldée(s)`,
+      sub: `${totals.tasksUnsettledCount ?? 0} non soldée(s)`,
+      accent: (totals.tasksUnsettledCount ?? 0) > 0 ? ([217, 119, 6] as const) : ([22, 163, 106] as const),
     },
   ];
 
@@ -775,7 +794,7 @@ export function exportReportToPDF(
   const cardGap = 2.6;
   kpiCards.forEach((card, idx) => {
     const x = 14 + idx * (cardWidth + cardGap);
-    const y = 53;
+    const y = 51.5;
     doc.setFillColor(244, 246, 250);
     doc.setDrawColor(226, 232, 240);
     doc.roundedRect(x, y, cardWidth, 23, 1.8, 1.8, 'FD');
@@ -786,7 +805,7 @@ export function exportReportToPDF(
     doc.text(card.label, x + 3, y + 6);
 
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(12);
+    doc.setFontSize(11.5);
     doc.setTextColor(card.accent[0], card.accent[1], card.accent[2]);
     doc.text(card.value, x + 3, y + 14);
 
@@ -796,125 +815,188 @@ export function exportReportToPDF(
     doc.text(card.sub, x + 3, y + 19.8);
   });
 
-  // 4. Encadré méthode officielle
+  // 4. Encadré méthode officielle (inclus dans 'complete' et 'executive')
   doc.setFillColor(234, 242, 252);
-  doc.roundedRect(14, 80, 182, 12, 1.8, 1.8, 'F');
+  doc.roundedRect(14, 78, 182, 11, 1.8, 1.8, 'F');
   doc.setTextColor(23, 45, 77);
   doc.setFont('helvetica', 'bold');
-  doc.setFontSize(8);
-  doc.text('Méthode de calcul officielle :', 18, 85.2);
+  doc.setFontSize(7.8);
+  doc.text('Méthode officielle de calcul :', 18, 82.8);
   doc.setFont('helvetica', 'normal');
   doc.setTextColor(71, 85, 105);
   doc.text(
     'Taux de réalisation = (Tâches attendues terminées dans la période / Tâches attendues dans la période) × 100.',
     18,
-    89.8
+    86.8
   );
 
-  // 5. Tableau complet des indicateurs
-  autoTable(doc, {
-    startY: 96,
-    head: [['Indicateur de performance', 'Valeur']],
-    body: [
-      ['Taux de réalisation officiel', `${completionRate} %`],
-      ['Tâches créées dans la période', String(totals.tasksCreated)],
-      ['Tâches planifiées dans la période', String(totals.tasksPlanned)],
-      ['Tâches attendues (échéance sur la période)', String(totals.tasksExpectedInPeriod)],
-      ['Tâches terminées (total période)', String(totals.tasksCompletedInPeriod)],
-      ['  • Dont terminées à temps', String(totals.tasksCompletedOnTime)],
-      ['  • Dont terminées en retard', String(totals.tasksCompletedLate)],
-      ['Tâches actives en cours', String(totals.tasksActive)],
-      ['Tâches en retard', String(totals.tasksOverdue)],
-      ['Tâches reportées', String(totals.tasksDeferred)],
-      ['Progression moyenne des tâches actives', `${totals.averageActiveProgress} %`],
-      ['Missions reçues / affectations', String(totals.missionsReceived)],
-      ['Missions acceptées', String(totals.missionsAccepted)],
-      ['Missions refusées', String(totals.missionsRejected)],
-      ['Travaux soumis pour validation', String(totals.submissionsCount)],
-      ['Travaux validés', String(totals.approvedCount)],
-    ],
-    theme: 'grid',
-    headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 9 },
-    bodyStyles: { fontSize: 8.5, textColor: [23, 45, 77] },
-    columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
-    margin: { left: 14, right: 14, bottom: 20 },
-  });
-
-  // 6. Répartition par collaborateur (bilan collectif)
-  if (employeeBreakdown && employeeBreakdown.length > 0) {
-    const sorted = [...employeeBreakdown].sort((a, b) => b.completionRate - a.completionRate);
-    let nextY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 190) + 10;
-    if (nextY > 245) {
-      doc.addPage();
-      nextY = 20;
-    }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.setTextColor(23, 45, 77);
-    doc.text('Performance par collaborateur', 14, nextY);
-
+  if (format === 'executive') {
+    // Mode Exécutif (1 seule page A4 condensée)
     autoTable(doc, {
-      startY: nextY + 4,
-      head: [['Collaborateur', 'Total', 'Terminées', 'En retard', 'Taux réalisation']],
-      body: sorted.map((e) => [
-        e.name,
-        String(e.total),
-        String(e.completed),
-        String(e.overdue),
-        `${e.completionRate} %`,
-      ]),
-      theme: 'striped',
-      headStyles: { fillColor: [53, 120, 200], textColor: 255, fontSize: 9 },
-      bodyStyles: { fontSize: 8.5, textColor: [23, 45, 77] },
-      columnStyles: {
-        1: { halign: 'right' },
-        2: { halign: 'right' },
-        3: { halign: 'right' },
-        4: { halign: 'right', fontStyle: 'bold' },
-      },
-      margin: { left: 14, right: 14, bottom: 20 },
-    });
-  }
-
-  // 7. Synthèse des tâches clés / points d'attention de la période
-  if (options?.keyTasks && options.keyTasks.length > 0) {
-    let nextY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 200) + 10;
-    if (nextY > 240) {
-      doc.addPage();
-      nextY = 20;
-    }
-
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.setTextColor(23, 45, 77);
-    doc.text(
-      `Détail des tâches de la période (${options.keyTasks.length}${options.keyTasks.length === 15 ? ' max affichées' : ''})`,
-      14,
-      nextY
-    );
-
-    autoTable(doc, {
-      startY: nextY + 4,
-      head: [['Tâche', 'Responsable', 'Priorité', 'Statut', 'Règlement', 'Échéance', 'Prog.']],
-      body: options.keyTasks.map((t) => [
-        t.title.length > 38 ? `${t.title.slice(0, 35)}…` : t.title,
-        t.ownerName,
-        PRIORITY_LABELS[t.priority],
-        t.overdue ? `${STATUS_LABELS[t.status]} (Retard)` : STATUS_LABELS[t.status],
-        formatPaymentStatusLabel(t.paymentStatus),
-        formatDateFR(t.dueAt),
-        `${t.progress} %`,
-      ]),
-      theme: 'striped',
+      startY: 93,
+      head: [['Indicateur stratégique', 'Valeur', 'Indicateur opérationnel', 'Valeur']],
+      body: [
+        ['Taux de réalisation officiel', `${completionRate} %`, 'Tâches actives en cours', String(totals.tasksActive)],
+        ['Tâches attendues sur la période', String(totals.tasksExpectedInPeriod), 'Tâches en retard', String(totals.tasksOverdue)],
+        ['Tâches terminées dans la période', String(totals.tasksCompletedInPeriod), 'Progression active moyenne', `${totals.averageActiveProgress} %`],
+        ['• Terminées à temps', String(totals.tasksCompletedOnTime), 'Missions reçues / affectées', String(totals.missionsReceived)],
+        ['• Terminées en retard', String(totals.tasksCompletedLate), 'Missions validées par manager', String(totals.approvedCount)],
+        ['Tâches déjà payées / soldées', String(totals.tasksSettledCount ?? 0), 'Tâches non soldées (suivi)', String(totals.tasksUnsettledCount ?? 0)],
+      ],
+      theme: 'grid',
       headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 8.5 },
-      bodyStyles: { fontSize: 7.8, textColor: [23, 45, 77] },
+      bodyStyles: { fontSize: 8, textColor: [23, 45, 77] },
       columnStyles: {
-        5: { halign: 'right' },
-        6: { halign: 'right', fontStyle: 'bold' },
+        1: { halign: 'right', fontStyle: 'bold' },
+        3: { halign: 'right', fontStyle: 'bold' },
       },
       margin: { left: 14, right: 14, bottom: 20 },
     });
+
+    if (employeeBreakdown && employeeBreakdown.length > 0) {
+      const topEmployees = [...employeeBreakdown].sort((a, b) => b.completionRate - a.completionRate).slice(0, 6);
+      const nextY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 150) + 7;
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(9.5);
+      doc.setTextColor(23, 45, 77);
+      doc.text('Aperçu de la performance équipe (Top collaborateurs)', 14, nextY);
+
+      autoTable(doc, {
+        startY: nextY + 3,
+        head: [['Collaborateur', 'Département', 'Total', 'Terminées', 'Taux réalisation']],
+        body: topEmployees.map((e) => [
+          e.name,
+          e.department || '—',
+          String(e.total),
+          String(e.completed),
+          `${e.completionRate} %`,
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [53, 120, 200], textColor: 255, fontSize: 8 },
+        bodyStyles: { fontSize: 7.5, textColor: [23, 45, 77] },
+        columnStyles: {
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right', fontStyle: 'bold' },
+        },
+        margin: { left: 14, right: 14, bottom: 20 },
+      });
+    }
+  } else {
+    // Mode 'complete' ou 'detailed_tasks'
+    // 5. Tableau complet des indicateurs
+    autoTable(doc, {
+      startY: 93,
+      head: [['Indicateur de performance', 'Valeur']],
+      body: [
+        ['Taux de réalisation officiel', `${completionRate} %`],
+        ['Tâches créées dans la période', String(totals.tasksCreated)],
+        ['Tâches planifiées dans la période', String(totals.tasksPlanned)],
+        ['Tâches attendues (échéance sur la période)', String(totals.tasksExpectedInPeriod)],
+        ['Tâches terminées (total période)', String(totals.tasksCompletedInPeriod)],
+        ['  • Dont terminées à temps', String(totals.tasksCompletedOnTime)],
+        ['  • Dont terminées en retard', String(totals.tasksCompletedLate)],
+        ['Tâches actives en cours', String(totals.tasksActive)],
+        ['Tâches en retard', String(totals.tasksOverdue)],
+        ['Tâches reportées', String(totals.tasksDeferred)],
+        ['Progression moyenne des tâches actives', `${totals.averageActiveProgress} %`],
+        ['Tâches déjà payées / soldées', String(totals.tasksSettledCount ?? 0)],
+        ['Tâches non soldées (en attente ou archivées)', String(totals.tasksUnsettledCount ?? 0)],
+        ['Missions reçues / affectations', String(totals.missionsReceived)],
+        ['Missions acceptées', String(totals.missionsAccepted)],
+        ['Missions refusées', String(totals.missionsRejected)],
+        ['Travaux soumis pour validation', String(totals.submissionsCount)],
+        ['Travaux validés', String(totals.approvedCount)],
+      ],
+      theme: 'grid',
+      headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 9 },
+      bodyStyles: { fontSize: 8.5, textColor: [23, 45, 77] },
+      columnStyles: { 1: { halign: 'right', fontStyle: 'bold' } },
+      margin: { left: 14, right: 14, bottom: 20 },
+    });
+
+    // 6. Répartition par collaborateur (bilan collectif)
+    if (employeeBreakdown && employeeBreakdown.length > 0) {
+      const sorted = [...employeeBreakdown].sort((a, b) => b.completionRate - a.completionRate);
+      let nextY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 190) + 8;
+      if (nextY > 235) {
+        doc.addPage();
+        nextY = 20;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(23, 45, 77);
+      doc.text('Performance par collaborateur', 14, nextY);
+
+      autoTable(doc, {
+        startY: nextY + 4,
+        head: [['Collaborateur', 'Département', 'Total', 'Terminées', 'En retard', 'Taux réalisation']],
+        body: sorted.map((e) => [
+          e.name,
+          e.department || '—',
+          String(e.total),
+          String(e.completed),
+          String(e.overdue),
+          `${e.completionRate} %`,
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [53, 120, 200], textColor: 255, fontSize: 9 },
+        bodyStyles: { fontSize: 8.2, textColor: [23, 45, 77] },
+        columnStyles: {
+          2: { halign: 'right' },
+          3: { halign: 'right' },
+          4: { halign: 'right' },
+          5: { halign: 'right', fontStyle: 'bold' },
+        },
+        margin: { left: 14, right: 14, bottom: 20 },
+      });
+    }
+
+    // 7. Détail des tâches (clés ou liste exhaustive)
+    const tasksList =
+      format === 'detailed_tasks'
+        ? options?.allTasks || options?.keyTasks || []
+        : options?.keyTasks || [];
+
+    if (tasksList.length > 0) {
+      let nextY = ((doc as unknown as { lastAutoTable?: { finalY?: number } }).lastAutoTable?.finalY ?? 200) + 8;
+      if (nextY > 235) {
+        doc.addPage();
+        nextY = 20;
+      }
+
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(11);
+      doc.setTextColor(23, 45, 77);
+      const listTitle =
+        format === 'detailed_tasks'
+          ? `Liste exhaustive des tâches de la période (${tasksList.length})`
+          : `Tâches clés de la période (${tasksList.length}${tasksList.length === 15 ? ' max' : ''})`;
+      doc.text(listTitle, 14, nextY);
+
+      autoTable(doc, {
+        startY: nextY + 4,
+        head: [['Tâche', 'Responsable', 'Priorité', 'Statut', 'Règlement', 'Échéance', 'Prog.']],
+        body: tasksList.map((t) => [
+          t.title.length > 38 ? `${t.title.slice(0, 35)}…` : t.title,
+          t.ownerName,
+          PRIORITY_LABELS[t.priority] || t.priority,
+          t.overdue ? `${STATUS_LABELS[t.status] || t.status} (Retard)` : STATUS_LABELS[t.status] || t.status,
+          formatPaymentStatusLabel(t.paymentStatus),
+          formatDateFR(t.dueAt),
+          `${t.progress} %`,
+        ]),
+        theme: 'striped',
+        headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 8.5 },
+        bodyStyles: { fontSize: 7.8, textColor: [23, 45, 77] },
+        columnStyles: {
+          5: { halign: 'right' },
+          6: { halign: 'right', fontStyle: 'bold' },
+        },
+        margin: { left: 14, right: 14, bottom: 20 },
+      });
+    }
   }
 
   // 8. Pied de page numéroté sur chaque page
@@ -930,7 +1012,8 @@ export function exportReportToPDF(
     doc.text(`Page ${p} / ${pageCount}`, 196, 289.5, { align: 'right' });
   }
 
-  const filename = `wellborne-flow-bilan-${periodStart}-${periodEnd}.pdf`;
+  const suffix = format === 'executive' ? '-synthese-executive' : format === 'detailed_tasks' ? '-taches-detaillees' : '';
+  const filename = `wellborne-flow-bilan-${periodStart}-${periodEnd}${suffix}.pdf`;
   doc.save(filename);
   return filename;
 }
