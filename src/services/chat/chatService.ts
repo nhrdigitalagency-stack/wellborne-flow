@@ -11,10 +11,11 @@ import {
 import type { ChatAttachment, ChatMessage, UserPrivate } from '../../types';
 import { sanitizeText } from '../../utils/taskUtils';
 import { auth, db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase/config';
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT, uploadAttachmentFile } from '../files/fileUploadService';
 import { createNotification } from '../notifications/notificationService';
 
-export const MAX_CHAT_ATTACHMENTS_COUNT = 10;
-export const MAX_CHAT_ATTACHMENTS_BYTES = 650 * 1024; // ~650 Ko bruts (< 900 Ko en base64, limite Firestore 1 Mo)
+export const MAX_CHAT_ATTACHMENTS_COUNT = MAX_ATTACHMENT_COUNT;
+export const MAX_CHAT_ATTACHMENTS_BYTES = MAX_ATTACHMENT_BYTES; // 1 Go par fichier
 
 export interface SendMessageInput {
   channelId: string; // 'general' or 'dm_uid1_uid2'
@@ -47,24 +48,25 @@ export async function sendChatMessage(
     throw new Error(`Maximum ${MAX_CHAT_ATTACHMENTS_COUNT} fichiers joints par message.`);
   }
 
-  if (getAttachmentsPayloadBytes(attachments) > MAX_CHAT_ATTACHMENTS_BYTES) {
+  const oversized = attachments.find((a) => (a.size || 0) > MAX_CHAT_ATTACHMENTS_BYTES);
+  if (oversized) {
     throw new Error(
-      'La taille totale des fichiers joints dépasse la limite autorisée de 650 Ko par message.'
+      `Le fichier « ${oversized.name} » dépasse la limite maximale de 1 Go par fichier.`
     );
   }
 
   const normalizedAttachments = attachments.slice(0, MAX_CHAT_ATTACHMENTS_COUNT).map((att, idx) => {
     if (!att.url || att.url.length > 950000) {
       throw new Error(
-        `Le fichier « ${att.name || 'joint'} » dépasse la taille encodée maximale autorisée par Firestore.`
+        `Le fichier « ${att.name || 'joint'} » n’a pas une URL de stockage valide.`
       );
     }
     return {
       id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
       name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
       url: att.url,
-      type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
-      size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
+      type: sanitizeText(att.type || 'application/octet-stream', 128) || 'application/octet-stream',
+      size: Math.min(MAX_CHAT_ATTACHMENTS_BYTES, Math.max(0, Math.round(att.size || 0))),
     };
   });
 
@@ -176,26 +178,11 @@ export function subscribeChatMessages(
 }
 
 /**
- * Convertit un fichier sélectionné en base64 pour stockage direct et robuste dans Firestore.
+ * Téléverse un fichier (jusqu'à 1 Go) en streaming par morceaux sur le serveur avec suivi de progression.
  */
-export async function fileToChatAttachment(file: File): Promise<ChatAttachment> {
-  if (file.size > MAX_CHAT_ATTACHMENTS_BYTES) {
-    throw new Error(
-      `Le fichier « ${file.name} » (${Math.round(file.size / 1024)} Ko) dépasse la limite de 650 Ko.`
-    );
-  }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve({
-        id: `att_${Math.random().toString(36).slice(2, 11)}_${Date.now()}`,
-        name: file.name,
-        url: reader.result as string,
-        type: file.type || 'application/octet-stream',
-        size: file.size,
-      });
-    };
-    reader.onerror = (error) => reject(error);
-    reader.readAsDataURL(file);
-  });
+export async function fileToChatAttachment(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<ChatAttachment> {
+  return uploadAttachmentFile(file, onProgress);
 }

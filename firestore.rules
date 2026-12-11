@@ -79,8 +79,8 @@ service cloud.firestore {
           listData[0].id is string && listData[0].id.size() >= 1 && listData[0].id.size() <= 128 &&
           listData[0].name is string && listData[0].name.size() >= 1 && listData[0].name.size() <= 160 &&
           listData[0].url is string && listData[0].url.size() >= 1 && listData[0].url.size() <= 950000 &&
-          listData[0].type is string && listData[0].type.size() <= 80 &&
-          (!('size' in listData[0]) || (listData[0].size is number && listData[0].size >= 0 && listData[0].size <= 700000))
+          listData[0].type is string && listData[0].type.size() <= 128 &&
+          (!('size' in listData[0]) || (listData[0].size is number && listData[0].size >= 0 && listData[0].size <= 1073741824))
         ));
     }
 
@@ -672,8 +672,12 @@ service cloud.firestore {
           incoming().createdAt == request.time &&
           isActiveUser() &&
           exists(/databases/$(database)/documents/tasks/$(taskId)) &&
-          get(/databases/$(database)/documents/tasks/$(taskId)).data.ownerId == request.auth.uid &&
-          incoming().ownerId == request.auth.uid;
+          (
+            (get(/databases/$(database)/documents/tasks/$(taskId)).data.ownerId == request.auth.uid &&
+             incoming().ownerId == request.auth.uid) ||
+            (isAdmin() &&
+             incoming().ownerId == get(/databases/$(database)/documents/tasks/$(taskId)).data.ownerId)
+          );
 
         allow update: if isVerified() && isValidId(taskId) && isValidId(subtaskId) &&
           isValidSubtask(incoming()) &&
@@ -785,15 +789,22 @@ service cloud.firestore {
               'acceptanceStatus', 'workStatus', 'taskId', 'progress', 'reviewComment', 'reviewedAt',
               'paymentStatus', 'archivedAt', 'settledAt', 'updatedAt'
             ])) ||
-          // Action 2: Employee accepts pending mission (creates linked task atomically via transaction)
+          // Action 2: Employee accepts pending mission (creates linked task atomically via batch/transaction ou séquence vérifiée)
           (existing().employeeId == request.auth.uid &&
             existing().acceptanceStatus == 'pending' &&
             incoming().acceptanceStatus == 'accepted' &&
             incoming().workStatus == 'in_progress' &&
             'taskId' in incoming() && incoming().taskId is string &&
-            existsAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+            (
+              existsAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)) ||
+              (
+                exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+                get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.ownerId == request.auth.uid
+              )
+            ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'acceptanceStatus', 'workStatus', 'taskId', 'acceptedAt', 'updatedAt'
+              'acceptanceStatus', 'workStatus', 'taskId', 'acceptedAt', 'updatedAt',
+              'missionTitle', 'employeeName', 'assignedByName', 'startAt', 'dueAt', 'priority'
             ])) ||
           // Action 3: Employee rejects pending mission with mandatory reason
           (existing().employeeId == request.auth.uid &&

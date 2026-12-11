@@ -1,9 +1,15 @@
 import React, { useState } from 'react';
-import { Download, FileText, Paperclip, Trash2, Video } from 'lucide-react';
+import { Download, FileText, Loader2, Paperclip, Trash2, Video } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
+import {
+  formatAttachmentSize,
+  MAX_ATTACHMENT_BYTES,
+  MAX_ATTACHMENT_COUNT,
+  uploadAttachmentFile,
+} from '../../services/files/fileUploadService';
 
-export const MAX_ATTACHMENTS_COUNT = 10;
-export const MAX_ATTACHMENTS_BYTES = 650 * 1024; // ~650 Ko bruts (< 900 Ko en base64)
+export const MAX_ATTACHMENTS_COUNT = MAX_ATTACHMENT_COUNT;
+export const MAX_ATTACHMENTS_BYTES = MAX_ATTACHMENT_BYTES; // 1 Go (1 073 741 824 octets)
 
 export interface TaskAttachmentItem {
   id: string;
@@ -20,28 +26,18 @@ interface TaskAttachmentsProps {
   label?: string;
 }
 
-export function fileToAttachmentItem(file: File): Promise<TaskAttachmentItem> {
-  if (file.size > MAX_ATTACHMENTS_BYTES) {
-    return Promise.reject(
-      new Error(
-        `Le fichier « ${file.name} » (${Math.round(file.size / 1024)} Ko) dépasse la limite de 650 Ko.`
-      )
-    );
+export async function fileToAttachmentItem(
+  file: File,
+  onProgress?: (percent: number) => void
+): Promise<TaskAttachmentItem> {
+  return uploadAttachmentFile(file, onProgress);
+}
+
+function getDownloadHref(url: string): string {
+  if (url.startsWith('/api/files/')) {
+    return url.includes('?') ? `${url}&download=1` : `${url}?download=1`;
   }
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      resolve({
-        id: `att_${Math.random().toString(36).slice(2, 11)}_${Date.now()}`,
-        name: file.name,
-        url: reader.result as string,
-        type: file.type || 'application/octet-stream',
-        size: file.size,
-      });
-    };
-    reader.onerror = (err) => reject(err);
-    reader.readAsDataURL(file);
-  });
+  return url;
 }
 
 export function TaskAttachments({
@@ -52,6 +48,10 @@ export function TaskAttachments({
 }: TaskAttachmentsProps) {
   const { showToast } = useToast();
   const [uploading, setUploading] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<{
+    filename: string;
+    percent: number;
+  } | null>(null);
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -67,19 +67,20 @@ export function TaskAttachments({
       }
 
       const newItems: TaskAttachmentItem[] = [];
-      let runningBytes = attachments.reduce((sum, a) => sum + (a.size || 0), 0);
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        if (runningBytes + file.size > MAX_ATTACHMENTS_BYTES) {
+        if (file.size > MAX_ATTACHMENTS_BYTES) {
           showToast(
-            `La taille cumulée des fichiers ne peut pas dépasser 650 Ko (« ${file.name} » ignoré).`,
+            `Le fichier « ${file.name} » (${formatAttachmentSize(file.size)}) dépasse la limite de 1 Go (« ignoré »).`,
             'error'
           );
           continue;
         }
-        const item = await fileToAttachmentItem(file);
-        runningBytes += file.size;
+        setUploadStatus({ filename: file.name, percent: 0 });
+        const item = await fileToAttachmentItem(file, (percent) => {
+          setUploadStatus({ filename: file.name, percent });
+        });
         newItems.push(item);
       }
 
@@ -94,19 +95,13 @@ export function TaskAttachments({
       );
     } finally {
       setUploading(false);
+      setUploadStatus(null);
       e.target.value = '';
     }
   };
 
   const handleRemove = (id: string) => {
     onChange?.(attachments.filter((a) => a.id !== id));
-  };
-
-  const formatSize = (bytes?: number) => {
-    if (!bytes) return '';
-    if (bytes < 1024) return `${bytes} o`;
-    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-    return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
   };
 
   return (
@@ -118,14 +113,28 @@ export function TaskAttachments({
           </span>
           {editable && (
             <span className="text-[11px] text-[#667085] dark:text-slate-400">
-              Images, PDF, JSON, vidéos ou documents (max. 10 fichiers, 650 Ko au total)
+              Images, PDF, JSON, vidéos, archives ou documents (max. {MAX_ATTACHMENTS_COUNT} fichiers, jusqu’à 1 Go par fichier)
             </span>
           )}
         </div>
         {editable && (
-          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3578C8] dark:text-blue-400 bg-[#EAF2FC] dark:bg-blue-950/50 hover:bg-[#dce9fa] dark:hover:bg-blue-950 rounded-lg cursor-pointer transition-colors shrink-0">
-            <Paperclip className="w-3.5 h-3.5" />
-            <span>{uploading ? 'Ajout…' : 'Joindre des fichiers'}</span>
+          <label
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#3578C8] dark:text-blue-400 bg-[#EAF2FC] dark:bg-blue-950/50 hover:bg-[#dce9fa] dark:hover:bg-blue-950 rounded-lg cursor-pointer transition-colors shrink-0 ${
+              uploading ? 'opacity-70 pointer-events-none' : ''
+            }`}
+          >
+            {uploading ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Paperclip className="w-3.5 h-3.5" />
+            )}
+            <span>
+              {uploading && uploadStatus
+                ? `Envoi ${uploadStatus.percent}%…`
+                : uploading
+                ? 'Ajout…'
+                : 'Joindre des fichiers'}
+            </span>
             <input
               type="file"
               multiple
@@ -136,6 +145,21 @@ export function TaskAttachments({
           </label>
         )}
       </div>
+
+      {uploading && uploadStatus && (
+        <div className="p-2.5 rounded-lg bg-[#EAF2FC]/60 dark:bg-blue-950/30 border border-[#3578C8]/25 space-y-1.5">
+          <div className="flex items-center justify-between text-[11px] text-[#172D4D] dark:text-slate-200">
+            <span className="truncate font-medium">Téléversement : {uploadStatus.filename}</span>
+            <span className="font-mono-num font-semibold shrink-0 ml-2">{uploadStatus.percent}%</span>
+          </div>
+          <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className="h-full bg-[#3578C8] transition-all duration-150"
+              style={{ width: `${uploadStatus.percent}%` }}
+            />
+          </div>
+        </div>
+      )}
 
       {attachments.length === 0 ? (
         <p className="text-xs text-[#667085] dark:text-slate-400 italic">
@@ -174,14 +198,14 @@ export function TaskAttachments({
                       {att.name}
                     </p>
                     <p className="text-[11px] text-[#667085] dark:text-slate-400">
-                      {formatSize(att.size)}
+                      {formatAttachmentSize(att.size)}
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-1 shrink-0">
                   <a
-                    href={att.url}
+                    href={getDownloadHref(att.url)}
                     download={att.name}
                     title="Télécharger"
                     className="p-1.5 text-[#667085] dark:text-slate-400 hover:text-[#3578C8] dark:hover:text-blue-400 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"

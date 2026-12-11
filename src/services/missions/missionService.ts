@@ -4,7 +4,6 @@ import {
   getDoc,
   onSnapshot,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -20,9 +19,11 @@ import type {
   UserPrivate,
   UserPublic,
 } from '../../types';
+import { addDaysISO, getTodayDoualaISO } from '../../utils/dateUtils';
 import { sanitizeText } from '../../utils/taskUtils';
 import { recordAuditLog } from '../audit/auditService';
 import {
+  auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
   handleFirestoreError,
@@ -30,6 +31,8 @@ import {
   OperationType,
 } from '../firebase/config';
 import { createNotification } from '../notifications/notificationService';
+
+export const MAX_ATTACHMENT_FILE_BYTES = 1024 * 1024 * 1024; // 1 Go (1 073 741 824 octets)
 
 export interface CreateMissionInput {
   title: string;
@@ -50,24 +53,33 @@ function normalizeMissionAttachments(attachments?: ChatAttachment[]) {
   if (list.length > 10) {
     throw new Error('Maximum 10 pièces jointes autorisées par mission.');
   }
-  const totalSize = list.reduce((s, a) => s + (a.size || 0), 0);
-  if (totalSize > 650 * 1024) {
-    throw new Error('La taille cumulée des fichiers joints dépasse la limite de 650 Ko.');
-  }
   return list.map((att, idx) => {
     if (!att.url || att.url.length > 950000) {
       throw new Error(
-        `Le fichier « ${att.name || 'joint'} » dépasse la taille encodée maximale autorisée.`
+        `Le fichier « ${att.name || 'joint'} » n’a pas une URL valide pour Firestore.`
+      );
+    }
+    if ((att.size || 0) > MAX_ATTACHMENT_FILE_BYTES) {
+      throw new Error(
+        `Le fichier « ${att.name || 'joint'} » dépasse la limite maximale de 1 Go par fichier.`
       );
     }
     return {
       id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
       name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
       url: att.url,
-      type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
-      size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
+      type: sanitizeText(att.type || 'application/octet-stream', 128) || 'application/octet-stream',
+      size: Math.min(MAX_ATTACHMENT_FILE_BYTES, Math.max(0, Math.round(att.size || 0))),
     };
   });
+}
+
+function isPermissionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'permission-denied') return true;
+  const msg = (error as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.toLowerCase().includes('permission');
 }
 
 /**
@@ -84,7 +96,7 @@ export async function createAndPublishMission(
 
   const missionRef = doc(collection(db, 'missions'));
   const missionId = missionRef.id;
-  const managerName = `${manager.firstName} ${manager.lastName}`.trim();
+  const managerName = sanitizeText(`${manager.firstName} ${manager.lastName}`.trim(), 160) || 'Responsable';
   const cleanSteps = input.checklistTemplate
     .map((s) => sanitizeText(s, 200))
     .filter((s) => s.length > 0)
@@ -104,12 +116,12 @@ export async function createAndPublishMission(
       objectives: sanitizeText(input.objectives, 2000),
       instructions: sanitizeText(input.instructions, 4000),
       createdBy: manager.uid,
-      creatorName: sanitizeText(managerName, 160),
+      creatorName: managerName,
       startAt: input.startAt,
       dueAt: input.dueAt,
       priority: input.priority,
       status: 'published',
-      category: sanitizeText(input.category || 'Opérations', 80),
+      category: sanitizeText(input.category || 'Opérations', 80) || 'Opérations',
       checklistTemplate: cleanSteps,
       assignedEmployeeIds: assignedIds,
       attachments: normalizedAttachments,
@@ -121,14 +133,14 @@ export async function createAndPublishMission(
     const batch = writeBatch(db);
     for (const emp of uniqueAssignees) {
       const assignmentId = `${missionId}_${emp.uid}`.slice(0, 128);
-      const empName = `${emp.firstName} ${emp.lastName}`.trim();
+      const empName = sanitizeText(`${emp.firstName} ${emp.lastName}`.trim(), 160) || 'Collaborateur';
       batch.set(doc(db, 'missionAssignments', assignmentId), {
         missionId,
-        missionTitle: sanitizeText(input.title, 200),
+        missionTitle: sanitizeText(input.title, 200) || 'Mission',
         employeeId: emp.uid,
-        employeeName: sanitizeText(empName, 160),
+        employeeName: empName,
         assignedBy: manager.uid,
-        assignedByName: sanitizeText(managerName, 160),
+        assignedByName: managerName,
         acceptanceStatus: 'pending',
         workStatus: 'not_started',
         taskId: null,
@@ -181,9 +193,9 @@ export async function createAndPublishMission(
 }
 
 /**
- * Acceptation idempotente via Firestore Transaction :
- * Crée une tâche indépendante (ID déterministe `mission_${missionId}_${uid}`) liée à l'affectation
- * et passe l'affectation à accepted/in_progress atomiquement (impossible de créer des doublons).
+ * Acceptation idempotente d'une affectation de mission :
+ * Crée la tâche individuelle liée et passe l'affectation à accepted/in_progress
+ * (lot atomique avec repli vérifié si le jeton doit être rafraîchi ou si la tâche est créée d'abord).
  */
 export async function acceptMissionAssignment(
   employee: UserPrivate,
@@ -196,94 +208,204 @@ export async function acceptMissionAssignment(
     '_'
   );
   const taskRef = doc(db, 'tasks', deterministicTaskId);
-  const empName = `${employee.firstName} ${employee.lastName}`.trim();
+  const empName = sanitizeText(`${employee.firstName} ${employee.lastName}`.trim(), 160) || 'Collaborateur';
 
-  let checklistSteps: string[] = [];
-
+  let currentAssign: Omit<MissionAssignment, 'id'>;
   try {
-    await runTransaction(db, async (tx) => {
-      const assignSnap = await tx.get(assignmentRef);
-      if (!assignSnap.exists()) throw new Error('Affectation introuvable.');
-      const currentAssign = assignSnap.data() as Omit<MissionAssignment, 'id'>;
+    const assignSnap = await getDoc(assignmentRef);
+    if (!assignSnap.exists()) throw new Error('Affectation introuvable.');
+    currentAssign = assignSnap.data() as Omit<MissionAssignment, 'id'>;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `missionAssignments/${assignment.id}`);
+  }
 
-      // Idempotence stricte : si déjà acceptée avec tâche créée, ne rien dupliquer
-      if (currentAssign.acceptanceStatus === 'accepted' && currentAssign.taskId) {
-        return;
+  // Idempotence stricte : si déjà acceptée avec tâche créée, ne rien dupliquer
+  if (currentAssign.acceptanceStatus === 'accepted' && currentAssign.taskId) {
+    return currentAssign.taskId;
+  }
+  if (currentAssign.acceptanceStatus !== 'pending') {
+    throw new Error('Cette affectation a déjà reçu une réponse.');
+  }
+
+  let missionData: Omit<Mission, 'id'>;
+  try {
+    const missionSnap = await getDoc(missionRef);
+    if (!missionSnap.exists()) throw new Error('Mission parent introuvable.');
+    missionData = missionSnap.data() as Omit<Mission, 'id'>;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, `missions/${assignment.missionId}`);
+  }
+
+  let taskAlreadyExists = false;
+  try {
+    const existingTaskSnap = await getDoc(taskRef);
+    taskAlreadyExists = existingTaskSnap.exists();
+  } catch {
+    taskAlreadyExists = false;
+  }
+
+  const checklistSteps = (missionData.checklistTemplate || [])
+    .map((s) => sanitizeText(String(s || ''), 200))
+    .filter((s) => s.length > 0)
+    .slice(0, 30);
+
+  const todayFallback = getTodayDoualaISO();
+  const dueFallback = addDaysISO(todayFallback, 7);
+
+  const rawStartAt = missionData.startAt || currentAssign.startAt || assignment.startAt || '';
+  const safeStartAt = rawStartAt.length >= 8 && rawStartAt.length <= 40 ? rawStartAt : todayFallback;
+
+  const rawDueAt = missionData.dueAt || currentAssign.dueAt || assignment.dueAt || '';
+  const safeDueAt = rawDueAt.length >= 8 && rawDueAt.length <= 40 ? rawDueAt : dueFallback;
+
+  const safeTitle =
+    sanitizeText(missionData.title || currentAssign.missionTitle || assignment.missionTitle || '', 200) ||
+    'Mission';
+  const safeCreatorName =
+    sanitizeText(
+      missionData.creatorName || currentAssign.assignedByName || assignment.assignedByName || '',
+      160
+    ) || 'Responsable';
+  const safeCategory = sanitizeText(missionData.category || '', 80) || 'Opérations';
+  const rawPriority = missionData.priority || currentAssign.priority || assignment.priority || 'normal';
+  const safePriority: TaskPriority =
+    rawPriority === 'low' || rawPriority === 'normal' || rawPriority === 'high' || rawPriority === 'urgent'
+      ? rawPriority
+      : 'normal';
+
+  const normalizedTaskAttachments = (missionData.attachments || [])
+    .slice(0, 10)
+    .filter((att) => Boolean(att?.url && att.url.length <= 950000))
+    .map((att, idx) => ({
+      id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
+      name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
+      url: att.url,
+      type: sanitizeText(att.type || 'application/octet-stream', 128) || 'application/octet-stream',
+      size: Math.min(MAX_ATTACHMENT_FILE_BYTES, Math.max(0, Math.round(att.size || 0))),
+    }));
+
+  const buildTaskPayload = () => {
+    const ts = serverTimestamp();
+    return {
+      title: safeTitle,
+      description: sanitizeText(
+        [
+          missionData.description || '',
+          missionData.objectives ? `\n\nObjectifs :\n${missionData.objectives}` : '',
+          missionData.instructions ? `\n\nInstructions :\n${missionData.instructions}` : '',
+        ].join(''),
+        4000
+      ),
+      createdBy: missionData.createdBy || currentAssign.assignedBy || employee.uid,
+      creatorName: safeCreatorName,
+      ownerId: employee.uid,
+      ownerName: empName,
+      source: 'mission' as const,
+      missionId: assignment.missionId,
+      assignmentId: assignment.id,
+      startAt: safeStartAt,
+      plannedDate: safeStartAt,
+      dueAt: safeDueAt,
+      priority: safePriority,
+      category: safeCategory,
+      status: 'in_progress' as const,
+      publicationStatus: 'published' as const,
+      progressMode: checklistSteps.length > 0 ? ('auto' as const) : ('manual' as const),
+      progress: 0,
+      subtaskCount: checklistSteps.length,
+      completedSubtaskCount: 0,
+      completedAt: null,
+      deletedAt: null,
+      attachments: normalizedTaskAttachments,
+      createdAt: ts,
+      updatedAt: ts,
+    };
+  };
+
+  const buildAssignPatch = () => {
+    const ts = serverTimestamp();
+    const patch: Record<string, unknown> = {
+      acceptanceStatus: 'accepted',
+      workStatus: 'in_progress',
+      taskId: deterministicTaskId,
+      acceptedAt: ts,
+      updatedAt: ts,
+    };
+    // Réparer tout champ requis manquant ou vide sur l'affectation existante pour satisfaire isValidMissionAssignment
+    if (!currentAssign.missionTitle || currentAssign.missionTitle.trim().length < 1) {
+      patch.missionTitle = safeTitle;
+    }
+    if (!currentAssign.employeeName || currentAssign.employeeName.trim().length < 1) {
+      patch.employeeName = empName;
+    }
+    if (!currentAssign.assignedByName || currentAssign.assignedByName.trim().length < 1) {
+      patch.assignedByName = safeCreatorName;
+    }
+    if (!currentAssign.startAt || currentAssign.startAt.length < 8 || currentAssign.startAt.length > 40) {
+      patch.startAt = safeStartAt;
+    }
+    if (!currentAssign.dueAt || currentAssign.dueAt.length < 8 || currentAssign.dueAt.length > 40) {
+      patch.dueAt = safeDueAt;
+    }
+    if (!currentAssign.priority) {
+      patch.priority = safePriority;
+    }
+    return patch;
+  };
+
+  const commitAtomicBatch = async () => {
+    const batch = writeBatch(db);
+    if (!taskAlreadyExists) {
+      batch.set(taskRef, buildTaskPayload());
+    }
+    batch.update(assignmentRef, buildAssignPatch());
+    await batch.commit();
+  };
+
+  let acceptedCommitted = false;
+  try {
+    await commitAtomicBatch();
+    acceptedCommitted = true;
+  } catch (batchErr) {
+    if (isPermissionError(batchErr) && auth.currentUser) {
+      try {
+        await auth.currentUser.getIdToken(true);
+        await commitAtomicBatch();
+        acceptedCommitted = true;
+      } catch {
+        acceptedCommitted = false;
       }
-      if (currentAssign.acceptanceStatus !== 'pending') {
-        throw new Error('Cette affectation a déjà reçu une réponse.');
+    } else {
+      console.warn('Lot atomique acceptMissionAssignment non confirmé, bascule séquentielle vérifiée :', batchErr);
+      acceptedCommitted = false;
+    }
+  }
+
+  // Repli séquentiel vérifié (crée la tâche d'abord puis met à jour l'affectation avec exists(/tasks/...))
+  if (!acceptedCommitted) {
+    if (!taskAlreadyExists) {
+      try {
+        await setDoc(taskRef, buildTaskPayload());
+      } catch (taskErr) {
+        handleFirestoreError(taskErr, OperationType.CREATE, `tasks/${deterministicTaskId}`);
       }
+    }
 
-      const missionSnap = await tx.get(missionRef);
-      if (!missionSnap.exists()) throw new Error('Mission parent introuvable.');
-      const missionData = missionSnap.data() as Omit<Mission, 'id'>;
-      checklistSteps = missionData.checklistTemplate || [];
+    try {
+      await updateDoc(assignmentRef, buildAssignPatch());
+    } catch (assignErr) {
+      handleFirestoreError(assignErr, OperationType.UPDATE, `missionAssignments/${assignment.id}`);
+    }
+  }
 
-      const existingTaskSnap = await tx.get(taskRef);
-      const now = serverTimestamp();
-
-      if (!existingTaskSnap.exists()) {
-        tx.set(taskRef, {
-          title: sanitizeText(missionData.title, 200),
-          description: sanitizeText(
-            [
-              missionData.description,
-              missionData.objectives ? `\n\nObjectifs :\n${missionData.objectives}` : '',
-              missionData.instructions ? `\n\nInstructions :\n${missionData.instructions}` : '',
-            ].join(''),
-            4000
-          ),
-          createdBy: missionData.createdBy,
-          creatorName: sanitizeText(missionData.creatorName, 160),
-          ownerId: employee.uid,
-          ownerName: sanitizeText(empName, 160),
-          source: 'mission',
-          missionId: assignment.missionId,
-          assignmentId: assignment.id,
-          startAt: missionData.startAt,
-          plannedDate: missionData.startAt,
-          dueAt: missionData.dueAt,
-          priority: missionData.priority,
-          category: sanitizeText(missionData.category || 'Opérations', 80),
-          status: 'in_progress',
-          publicationStatus: 'published',
-          progressMode: checklistSteps.length > 0 ? 'auto' : 'manual',
-          progress: 0,
-          subtaskCount: checklistSteps.length,
-          completedSubtaskCount: 0,
-          completedAt: null,
-          deletedAt: null,
-          attachments: (missionData.attachments || [])
-            .slice(0, 10)
-            .filter((att) => Boolean(att.url && att.url.length <= 950000))
-            .map((att, idx) => ({
-              id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
-              name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
-              url: att.url,
-              type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
-              size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
-            })),
-          createdAt: now,
-          updatedAt: now,
-        });
-      }
-
-      tx.update(assignmentRef, {
-        acceptanceStatus: 'accepted',
-        workStatus: 'in_progress',
-        taskId: deterministicTaskId,
-        acceptedAt: now,
-        updatedAt: now,
-      });
-    });
-
-    // Créer la checklist indépendante sur la tâche nouvellement créée
-    if (checklistSteps.length > 0) {
+  // Créer la checklist indépendante sur la tâche nouvellement créée
+  if (checklistSteps.length > 0) {
+    try {
       const batch = writeBatch(db);
       checklistSteps.forEach((stepTitle, idx) => {
         const subId = `step_${idx + 1}`;
         batch.set(doc(db, 'tasks', deterministicTaskId, 'subtasks', subId), {
-          title: sanitizeText(stepTitle, 200),
+          title: stepTitle,
           description: null,
           order: idx,
           completed: false,
@@ -295,30 +417,38 @@ export async function acceptMissionAssignment(
         });
       });
       await batch.commit();
+    } catch (error) {
+      handleFirestoreError(
+        error,
+        OperationType.CREATE,
+        `tasks/${deterministicTaskId}/subtasks`
+      );
     }
+  }
 
+  try {
     await createNotification({
       recipientId: assignment.assignedBy,
       type: 'mission_accepted',
-      title: `Mission acceptée : ${assignment.missionTitle}`,
+      title: `Mission acceptée : ${safeTitle}`,
       message: `${empName} a accepté la mission et démarré son exécution individuelle.`,
       entityType: 'mission',
       entityId: assignment.missionId,
     });
-
-    await recordAuditLog({
-      actorUid: employee.uid,
-      actorName: empName,
-      action: 'mission_assignment_accepted',
-      entityType: 'assignment',
-      entityId: assignment.id,
-      metadata: { missionId: assignment.missionId, taskId: deterministicTaskId },
-    });
-
-    return deterministicTaskId;
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, `missionAssignments/${assignment.id}`);
+  } catch (err) {
+    console.warn('Notification mission acceptée non envoyée :', err);
   }
+
+  await recordAuditLog({
+    actorUid: employee.uid,
+    actorName: empName,
+    action: 'mission_assignment_accepted',
+    entityType: 'assignment',
+    entityId: assignment.id,
+    metadata: { missionId: assignment.missionId, taskId: deterministicTaskId },
+  });
+
+  return deterministicTaskId;
 }
 
 export async function rejectMissionAssignment(

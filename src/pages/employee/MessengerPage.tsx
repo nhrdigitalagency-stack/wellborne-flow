@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import {
   Download,
   FileText,
+  Loader2,
   MessageSquare,
   Paperclip,
   Search,
@@ -18,13 +19,20 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import {
   deleteChatMessage,
   fileToChatAttachment,
-  getAttachmentsPayloadBytes,
   MAX_CHAT_ATTACHMENTS_BYTES,
   MAX_CHAT_ATTACHMENTS_COUNT,
   sendChatMessage,
   subscribeChatMessages,
 } from '../../services/chat/chatService';
+import { deleteUploadedAttachment, formatAttachmentSize } from '../../services/files/fileUploadService';
 import type { ChatAttachment, ChatMessage, UserPublic } from '../../types';
+
+function getChatDownloadHref(url: string): string {
+  if (url.startsWith('/api/files/')) {
+    return url.includes('?') ? `${url}&download=1` : `${url}?download=1`;
+  }
+  return url;
+}
 
 function MessageSenderAvatar({ name, photoURL }: { name: string; photoURL?: string | null }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -66,6 +74,7 @@ export function MessengerPage() {
   const [inputText, setInputText] = useState('');
   const [attachments, setAttachments] = useState<ChatAttachment[]>([]);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [uploadStatus, setUploadStatus] = useState<{ filename: string; percent: number } | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
   const [messageSearchQuery, setMessageSearchQuery] = useState('');
   const [sending, setSending] = useState(false);
@@ -170,19 +179,20 @@ export function MessengerPage() {
       }
 
       const newAtts: ChatAttachment[] = [];
-      let runningBytes = getAttachmentsPayloadBytes(attachments);
 
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
-        if (runningBytes + file.size > MAX_CHAT_ATTACHMENTS_BYTES) {
+        if (file.size > MAX_CHAT_ATTACHMENTS_BYTES) {
           showToast(
-            `Le total des fichiers joints ne peut pas dépasser 650 Ko par message (« ${file.name} » ignoré).`,
+            `Le fichier « ${file.name} » (${formatAttachmentSize(file.size)}) dépasse la limite de 1 Go par fichier (« ignoré »).`,
             'error'
           );
           continue;
         }
-        const att = await fileToChatAttachment(file);
-        runningBytes += file.size;
+        setUploadStatus({ filename: file.name, percent: 0 });
+        const att = await fileToChatAttachment(file, (percent) => {
+          setUploadStatus({ filename: file.name, percent });
+        });
         newAtts.push(att);
       }
 
@@ -197,11 +207,16 @@ export function MessengerPage() {
       );
     } finally {
       setUploadingFile(false);
+      setUploadStatus(null);
       e.target.value = '';
     }
   };
 
   const handleRemoveAttachment = (id: string) => {
+    const target = attachments.find((a) => a.id === id);
+    if (target?.url) {
+      void deleteUploadedAttachment(target.url);
+    }
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
@@ -260,7 +275,7 @@ export function MessengerPage() {
           Messagerie Interne WELLBORNEFLOW
         </h1>
         <p className="text-sm text-[#667085] dark:text-slate-400 mt-1">
-          Discutez en temps réel avec vos collaborateurs, échangez des directives et partagez des fichiers de tous types (jusqu’à 650 Ko par envoi).
+          Discutez en temps réel avec vos collaborateurs, échangez des directives et partagez des fichiers de tous types (jusqu’à 1 Go par fichier).
         </p>
       </div>
 
@@ -508,13 +523,13 @@ export function MessengerPage() {
                                     <div className="min-w-0 flex-1">
                                       <p className="font-semibold truncate text-[11px]">{att.name}</p>
                                       <p className={`text-[10px] ${isMe ? 'text-blue-100' : 'text-slate-400'}`}>
-                                        {att.size ? `${(att.size / 1024).toFixed(1)} Ko` : 'Fichier joint'}
+                                        {formatAttachmentSize(att.size) || 'Fichier joint'}
                                       </p>
                                     </div>
                                   </div>
 
                                   <a
-                                    href={att.url}
+                                    href={getChatDownloadHref(att.url)}
                                     download={att.name}
                                     title="Télécharger"
                                     className={`p-1.5 rounded hover:bg-black/10 transition-colors shrink-0 ${
@@ -537,6 +552,22 @@ export function MessengerPage() {
             <div ref={messagesEndRef} />
           </div>
 
+          {/* Progression du téléversement */}
+          {uploadingFile && uploadStatus && (
+            <div className="px-4 py-2 bg-[#EAF2FC]/70 dark:bg-blue-950/30 border-t border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[#172D4D] dark:text-slate-200">
+                <span className="truncate font-medium">Téléversement : {uploadStatus.filename}</span>
+                <span className="font-mono-num font-semibold shrink-0 ml-2">{uploadStatus.percent}%</span>
+              </div>
+              <div className="w-full h-1.5 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-[#3578C8] transition-all duration-150"
+                  style={{ width: `${uploadStatus.percent}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Aperçu des pièces jointes prêtes à l'envoi */}
           {attachments.length > 0 && (
             <div className="px-4 py-2 bg-slate-50 dark:bg-[#0E1626] border-t border-slate-200 dark:border-slate-800 flex items-center gap-2 overflow-x-auto">
@@ -546,9 +577,14 @@ export function MessengerPage() {
                   key={att.id}
                   className="flex items-center gap-2 bg-white dark:bg-[#17243B] border border-slate-200 dark:border-slate-700 px-2.5 py-1 rounded-lg text-xs shrink-0"
                 >
-                  <span className="truncate max-w-[120px] font-medium text-[#172D4D] dark:text-slate-200">
+                  <span className="truncate max-w-[140px] font-medium text-[#172D4D] dark:text-slate-200">
                     {att.name}
                   </span>
+                  {att.size !== undefined && (
+                    <span className="text-[10px] text-slate-400 shrink-0">
+                      ({formatAttachmentSize(att.size)})
+                    </span>
+                  )}
                   <button
                     type="button"
                     onClick={() => handleRemoveAttachment(att.id)}
@@ -566,9 +602,13 @@ export function MessengerPage() {
           <form onSubmit={handleSendMessage} className="p-3 border-t border-slate-200 dark:border-slate-800 flex items-center gap-3 bg-white dark:bg-[#111C2E]">
             <label
               className={`p-2.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#17243B] text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer transition-colors shrink-0 ${uploadingFile ? 'opacity-50 pointer-events-none' : ''}`}
-              title="Joindre des fichiers (images, vidéos, JSONs, documents — max 650 Ko)"
+              title="Joindre des fichiers (images, vidéos, JSON, documents — max. 1 Go par fichier)"
             >
-              <Paperclip className="w-4 h-4" />
+              {uploadingFile ? (
+                <Loader2 className="w-4 h-4 animate-spin text-[#3578C8]" />
+              ) : (
+                <Paperclip className="w-4 h-4" />
+              )}
               <input
                 type="file"
                 multiple

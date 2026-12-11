@@ -97,7 +97,7 @@
         "archivedAt": { "type": "string", "format": "date-time" },
         "settledAt": { "type": "string", "format": "date-time" },
         "settledBy": { "type": "string", "maxLength": 128 },
-        "attachments": { "type": "array", "description": "Pièces jointes associées à la tâche (maximum 10)." },
+        "attachments": { "type": "array", "description": "Pièces jointes associées à la tâche (maximum 10 fichiers, jusqu'à 1 Go par fichier)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -138,7 +138,7 @@
         "category": { "type": "string", "maxLength": 80 },
         "checklistTemplate": { "type": "array" },
         "assignedEmployeeIds": { "type": "array" },
-        "attachments": { "type": "array", "description": "Pièces jointes associées à la mission (maximum 10)." },
+        "attachments": { "type": "array", "description": "Pièces jointes associées à la mission (maximum 10 fichiers, jusqu'à 1 Go par fichier)." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

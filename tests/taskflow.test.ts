@@ -331,8 +331,9 @@ runTest('Invariants de sécurité statiques dans firestore.rules', () => {
   assert.match(rules, /match \/reminderDeliveries\/\{deliveryId\}[\s\S]*allow update: if false;[\s\S]*allow delete: if false;/);
   // Pas de allow list ouvert à tout utilisateur connecté sans filtre
   assert.equal(/allow list:\s*if\s*isSignedIn\(\)\s*;/.test(rules), false);
-  // Vérification atomique d'acceptation de mission avec existsAfter
+  // Vérification atomique + repli séquentiel d'acceptation de mission
   assert.match(rules, /existsAfter\(\/databases\/\$\(database\)\/documents\/tasks\/\$\(incoming\(\)\.taskId\)\)/);
+  assert.match(rules, /exists\(\/databases\/\$\(database\)\/documents\/tasks\/\$\(incoming\(\)\.taskId\)\)/);
   // Vérification que l'employé ne peut pas créer une tâche de mission pour l'affectation d'un autre
   assert.match(
     rules,
@@ -342,14 +343,21 @@ runTest('Invariants de sécurité statiques dans firestore.rules', () => {
   assert.match(rules, /match \/taskLabels\/\{labelId\}/);
   assert.match(rules, /function isValidTaskLabel\(data\)/);
   assert.match(rules, /labelIds/);
-  // Vérification des pièces jointes sur tasks & missions + rapports journaliers + messagerie sécurisée
+  // Vérification des pièces jointes jusqu'à 1 Go (1 073 741 824 octets) + messagerie sécurisée
   assert.match(rules, /function isValidAttachments\(listData\)/);
+  assert.match(rules, /1073741824/);
   assert.match(rules, /'attachments'/);
   assert.match(rules, /data\.periodKind in \['daily', 'weekly', 'monthly', 'custom'\]/);
   assert.match(rules, /function isValidMessage\(data\)/);
   assert.match(rules, /match \/messages\/\{messageId\}[\s\S]*isValidMessage\(incoming\(\)\)/);
   assert.match(rules, /request\.auth\.uid in resource\.data\.participants/);
   assert.match(rules, /data\.entityType in \['task', 'mission', 'assignment', 'report', 'account', 'message'\]/);
+  // Vérification du serveur de streaming par morceaux pour les fichiers jusqu'à 1 Go
+  const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
+  assert.match(serverSrc, /1024 \* 1024 \* 1024/);
+  assert.match(serverSrc, /\/api\/files\/init/);
+  assert.match(serverSrc, /\/api\/files\/upload\/:fileId\/chunk/);
+  assert.match(serverSrc, /\/api\/files\/complete\/:fileId/);
   // Vérification miroir identique dans firebase/firestore.rules
   const mirrored = fs.readFileSync(path.resolve(process.cwd(), 'firebase/firestore.rules'), 'utf8');
   assert.equal(rules, mirrored);

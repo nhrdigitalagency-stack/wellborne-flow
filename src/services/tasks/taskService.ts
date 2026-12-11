@@ -57,6 +57,8 @@ function normalizeLabelIds(ids?: string[]): string[] {
   return Array.from(unique);
 }
 
+export const MAX_TASK_ATTACHMENTS_BYTES = 1024 * 1024 * 1024; // 1 Go (1 073 741 824 octets)
+
 function normalizeTaskAttachments(
   attachments?: Array<{ id: string; name: string; url: string; type: string; size?: number }>
 ) {
@@ -65,21 +67,26 @@ function normalizeTaskAttachments(
     throw new Error('Maximum 10 fichiers joints autorisés par tâche.');
   }
   const totalSize = list.reduce((s, a) => s + (a.size || 0), 0);
-  if (totalSize > 650 * 1024) {
-    throw new Error('Les pièces jointes dépassent la limite autorisée (650 Ko au total).');
+  if (totalSize > MAX_TASK_ATTACHMENTS_BYTES * 10) {
+    throw new Error('La taille des pièces jointes dépasse la capacité autorisée.');
   }
   return list.map((att, idx) => {
     if (!att.url || att.url.length > 950000) {
       throw new Error(
-        `Le fichier « ${att.name || 'joint'} » dépasse la taille maximale autorisée.`
+        `Le fichier « ${att.name || 'joint'} » n’a pas une référence de stockage valide.`
+      );
+    }
+    if ((att.size || 0) > MAX_TASK_ATTACHMENTS_BYTES) {
+      throw new Error(
+        `Le fichier « ${att.name || 'joint'} » dépasse la limite maximale de 1 Go.`
       );
     }
     return {
       id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
       name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
       url: att.url,
-      type: sanitizeText(att.type || 'application/octet-stream', 80) || 'application/octet-stream',
-      size: Math.min(700000, Math.max(0, Math.round(att.size || 0))),
+      type: sanitizeText(att.type || 'application/octet-stream', 128) || 'application/octet-stream',
+      size: Math.min(MAX_TASK_ATTACHMENTS_BYTES, Math.max(0, Math.round(att.size || 0))),
     };
   });
 }
