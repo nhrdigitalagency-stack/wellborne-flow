@@ -709,7 +709,8 @@ service cloud.firestore {
       allow get: if isVerified() && isValidId(missionId) && isActiveUser() && (
         resource == null ||
         isManager() ||
-        request.auth.uid in existing().assignedEmployeeIds
+        request.auth.uid in existing().assignedEmployeeIds ||
+        exists(/databases/$(database)/documents/missionAssignments/$(missionId + '_' + request.auth.uid))
       );
 
       allow list: if isVerified() && (
@@ -791,9 +792,13 @@ service cloud.firestore {
             ])) ||
           // Action 2: Employee accepts pending mission (creates linked task atomically via batch/transaction ou séquence vérifiée)
           (existing().employeeId == request.auth.uid &&
-            existing().acceptanceStatus == 'pending' &&
+            (
+              existing().acceptanceStatus == 'pending' ||
+              (existing().acceptanceStatus == 'accepted' && (!('taskId' in existing()) || existing().taskId == null))
+            ) &&
             incoming().acceptanceStatus == 'accepted' &&
             incoming().workStatus == 'in_progress' &&
+            incoming().progress >= 0 && incoming().progress <= 100 &&
             'taskId' in incoming() && incoming().taskId is string &&
             (
               existsAfter(/databases/$(database)/documents/tasks/$(incoming().taskId)) ||
@@ -804,7 +809,7 @@ service cloud.firestore {
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'acceptanceStatus', 'workStatus', 'taskId', 'acceptedAt', 'updatedAt',
-              'missionTitle', 'employeeName', 'assignedByName', 'startAt', 'dueAt', 'priority'
+              'missionTitle', 'employeeName', 'assignedByName', 'startAt', 'dueAt', 'priority', 'progress'
             ])) ||
           // Action 3: Employee rejects pending mission with mandatory reason
           (existing().employeeId == request.auth.uid &&

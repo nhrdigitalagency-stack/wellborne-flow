@@ -334,6 +334,8 @@ runTest('Invariants de sécurité statiques dans firestore.rules', () => {
   // Vérification atomique + repli séquentiel d'acceptation de mission
   assert.match(rules, /existsAfter\(\/databases\/\$\(database\)\/documents\/tasks\/\$\(incoming\(\)\.taskId\)\)/);
   assert.match(rules, /exists\(\/databases\/\$\(database\)\/documents\/tasks\/\$\(incoming\(\)\.taskId\)\)/);
+  assert.match(rules, /exists\(\/databases\/\$\(database\)\/documents\/missionAssignments\/\$\(missionId \+ '_' \+ request\.auth\.uid\)\)/);
+  assert.match(rules, /existing\(\)\.acceptanceStatus == 'accepted' && \(!\('taskId' in existing\(\)\) \|\| existing\(\)\.taskId == null\)/);
   // Vérification que l'employé ne peut pas créer une tâche de mission pour l'affectation d'un autre
   assert.match(
     rules,

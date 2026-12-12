@@ -2,6 +2,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
+  getDocs,
+  getDocsFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -80,6 +83,25 @@ function isPermissionError(error: unknown): boolean {
   if (code === 'permission-denied') return true;
   const msg = (error as { message?: unknown }).message;
   return typeof msg === 'string' && msg.toLowerCase().includes('permission');
+}
+
+function isValidFirestoreId(value: unknown): value is string {
+  return typeof value === 'string' && value.length >= 1 && value.length <= 128 && /^[a-zA-Z0-9_-]+$/.test(value);
+}
+
+function sanitizeCodePoints(value: unknown, maxCodePoints: number): string {
+  const trimmed = String(value ?? '').trim();
+  const points = Array.from(trimmed);
+  return points.length > maxCodePoints ? points.slice(0, maxCodePoints).join('') : trimmed;
+}
+
+async function getDocPreferServer(ref: ReturnType<typeof doc>) {
+  try {
+    return await getDocFromServer(ref);
+  } catch (err) {
+    if (isPermissionError(err)) throw err;
+    return await getDoc(ref);
+  }
 }
 
 /**
@@ -201,35 +223,44 @@ export async function acceptMissionAssignment(
   employee: UserPrivate,
   assignment: MissionAssignment
 ): Promise<string> {
+  const activeUid = auth.currentUser?.uid || employee.uid;
   const assignmentRef = doc(db, 'missionAssignments', assignment.id);
   const missionRef = doc(db, 'missions', assignment.missionId);
-  const deterministicTaskId = `m_${assignment.missionId.slice(0, 48)}_${employee.uid.slice(0, 48)}`.replace(
+  const deterministicTaskId = `m_${assignment.missionId.slice(0, 48)}_${activeUid.slice(0, 48)}`.replace(
     /[^a-zA-Z0-9_-]/g,
     '_'
   );
   const taskRef = doc(db, 'tasks', deterministicTaskId);
-  const empName = sanitizeText(`${employee.firstName} ${employee.lastName}`.trim(), 160) || 'Collaborateur';
+  const empName =
+    sanitizeCodePoints(`${employee.firstName} ${employee.lastName}`, 160) || 'Collaborateur';
 
   let currentAssign: Omit<MissionAssignment, 'id'>;
   try {
-    const assignSnap = await getDoc(assignmentRef);
+    const assignSnap = await getDocPreferServer(assignmentRef);
     if (!assignSnap.exists()) throw new Error('Affectation introuvable.');
     currentAssign = assignSnap.data() as Omit<MissionAssignment, 'id'>;
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, `missionAssignments/${assignment.id}`);
   }
 
+  if (currentAssign.employeeId && currentAssign.employeeId !== activeUid) {
+    throw new Error('Cette affectation ne correspond pas au compte connecté.');
+  }
+
   // Idempotence stricte : si déjà acceptée avec tâche créée, ne rien dupliquer
   if (currentAssign.acceptanceStatus === 'accepted' && currentAssign.taskId) {
     return currentAssign.taskId;
   }
-  if (currentAssign.acceptanceStatus !== 'pending') {
+  if (currentAssign.acceptanceStatus === 'rejected') {
+    throw new Error('Cette affectation a déjà été refusée.');
+  }
+  if (currentAssign.acceptanceStatus !== 'pending' && currentAssign.acceptanceStatus !== 'accepted') {
     throw new Error('Cette affectation a déjà reçu une réponse.');
   }
 
   let missionData: Omit<Mission, 'id'>;
   try {
-    const missionSnap = await getDoc(missionRef);
+    const missionSnap = await getDocPreferServer(missionRef);
     if (!missionSnap.exists()) throw new Error('Mission parent introuvable.');
     missionData = missionSnap.data() as Omit<Mission, 'id'>;
   } catch (error) {
@@ -238,14 +269,15 @@ export async function acceptMissionAssignment(
 
   let taskAlreadyExists = false;
   try {
-    const existingTaskSnap = await getDoc(taskRef);
+    const existingTaskSnap = await getDocPreferServer(taskRef);
     taskAlreadyExists = existingTaskSnap.exists();
-  } catch {
+  } catch (err) {
+    console.warn('Lecture préliminaire tâche liée échouée :', err);
     taskAlreadyExists = false;
   }
 
-  const checklistSteps = (missionData.checklistTemplate || [])
-    .map((s) => sanitizeText(String(s || ''), 200))
+  const checklistSteps = (Array.isArray(missionData.checklistTemplate) ? missionData.checklistTemplate : [])
+    .map((s) => sanitizeCodePoints(s, 200))
     .filter((s) => s.length > 0)
     .slice(0, 30);
 
@@ -253,42 +285,70 @@ export async function acceptMissionAssignment(
   const dueFallback = addDaysISO(todayFallback, 7);
 
   const rawStartAt = missionData.startAt || currentAssign.startAt || assignment.startAt || '';
-  const safeStartAt = rawStartAt.length >= 8 && rawStartAt.length <= 40 ? rawStartAt : todayFallback;
+  const safeStartAt =
+    typeof rawStartAt === 'string' && rawStartAt.length >= 8 && rawStartAt.length <= 40
+      ? rawStartAt
+      : todayFallback;
 
   const rawDueAt = missionData.dueAt || currentAssign.dueAt || assignment.dueAt || '';
-  const safeDueAt = rawDueAt.length >= 8 && rawDueAt.length <= 40 ? rawDueAt : dueFallback;
+  const safeDueAt =
+    typeof rawDueAt === 'string' && rawDueAt.length >= 8 && rawDueAt.length <= 40
+      ? rawDueAt
+      : dueFallback;
 
   const safeTitle =
-    sanitizeText(missionData.title || currentAssign.missionTitle || assignment.missionTitle || '', 200) ||
-    'Mission';
+    sanitizeCodePoints(
+      missionData.title || currentAssign.missionTitle || assignment.missionTitle || '',
+      200
+    ) || 'Mission';
   const safeCreatorName =
-    sanitizeText(
+    sanitizeCodePoints(
       missionData.creatorName || currentAssign.assignedByName || assignment.assignedByName || '',
       160
     ) || 'Responsable';
-  const safeCategory = sanitizeText(missionData.category || '', 80) || 'Opérations';
+  const safeCategory = sanitizeCodePoints(missionData.category || '', 80) || 'Opérations';
   const rawPriority = missionData.priority || currentAssign.priority || assignment.priority || 'normal';
   const safePriority: TaskPriority =
     rawPriority === 'low' || rawPriority === 'normal' || rawPriority === 'high' || rawPriority === 'urgent'
       ? rawPriority
       : 'normal';
 
-  const normalizedTaskAttachments = (missionData.attachments || [])
+  const safeCreatedBy = isValidFirestoreId(missionData.createdBy)
+    ? missionData.createdBy
+    : isValidFirestoreId(currentAssign.assignedBy)
+    ? currentAssign.assignedBy
+    : activeUid;
+
+  const rawAttachments = (Array.isArray(missionData.attachments) ? missionData.attachments : [])
     .slice(0, 10)
-    .filter((att) => Boolean(att?.url && att.url.length <= 950000))
-    .map((att, idx) => ({
-      id: sanitizeText(att.id || '', 128) || `att_${idx}_${Date.now()}`,
-      name: sanitizeText(att.name || '', 160) || `fichier_${idx + 1}`,
-      url: att.url,
-      type: sanitizeText(att.type || 'application/octet-stream', 128) || 'application/octet-stream',
-      size: Math.min(MAX_ATTACHMENT_FILE_BYTES, Math.max(0, Math.round(att.size || 0))),
-    }));
+    .filter((att) => Boolean(att && typeof att.url === 'string' && att.url.length >= 1 && att.url.length <= 950000))
+    .map((att, idx) => {
+      const numericSize = Number(att.size);
+      const safeSize = Number.isFinite(numericSize)
+        ? Math.min(MAX_ATTACHMENT_FILE_BYTES, Math.max(0, Math.round(numericSize)))
+        : 0;
+      return {
+        id: sanitizeCodePoints(att.id || '', 128) || `att_${idx}_${Date.now()}`,
+        name: sanitizeCodePoints(att.name || '', 160) || `fichier_${idx + 1}`,
+        url: String(att.url),
+        type: sanitizeCodePoints(att.type || 'application/octet-stream', 128) || 'application/octet-stream',
+        size: safeSize,
+      };
+    });
+
+  // Garantir que le document tâche respecte toujours la limite Firestore de 1 Mio même avec d'anciens data: URLs
+  let cumulativeUrlBytes = 0;
+  const normalizedTaskAttachments = rawAttachments.filter((att) => {
+    if (cumulativeUrlBytes + att.url.length > 850000) return false;
+    cumulativeUrlBytes += att.url.length;
+    return true;
+  });
 
   const buildTaskPayload = () => {
     const ts = serverTimestamp();
     return {
       title: safeTitle,
-      description: sanitizeText(
+      description: sanitizeCodePoints(
         [
           missionData.description || '',
           missionData.objectives ? `\n\nObjectifs :\n${missionData.objectives}` : '',
@@ -296,9 +356,9 @@ export async function acceptMissionAssignment(
         ].join(''),
         4000
       ),
-      createdBy: missionData.createdBy || currentAssign.assignedBy || employee.uid,
+      createdBy: safeCreatedBy,
       creatorName: safeCreatorName,
-      ownerId: employee.uid,
+      ownerId: activeUid,
       ownerName: empName,
       source: 'mission' as const,
       missionId: assignment.missionId,
@@ -308,6 +368,7 @@ export async function acceptMissionAssignment(
       dueAt: safeDueAt,
       priority: safePriority,
       category: safeCategory,
+      labelIds: [] as string[],
       status: 'in_progress' as const,
       publicationStatus: 'published' as const,
       progressMode: checklistSteps.length > 0 ? ('auto' as const) : ('manual' as const),
@@ -350,6 +411,14 @@ export async function acceptMissionAssignment(
     if (!currentAssign.priority) {
       patch.priority = safePriority;
     }
+    if (
+      typeof currentAssign.progress !== 'number' ||
+      !Number.isFinite(currentAssign.progress) ||
+      currentAssign.progress < 0 ||
+      currentAssign.progress > 100
+    ) {
+      patch.progress = 0;
+    }
     return patch;
   };
 
@@ -363,16 +432,19 @@ export async function acceptMissionAssignment(
   };
 
   let acceptedCommitted = false;
+  let lastBatchError: unknown = null;
   try {
     await commitAtomicBatch();
     acceptedCommitted = true;
   } catch (batchErr) {
+    lastBatchError = batchErr;
     if (isPermissionError(batchErr) && auth.currentUser) {
       try {
         await auth.currentUser.getIdToken(true);
         await commitAtomicBatch();
         acceptedCommitted = true;
-      } catch {
+      } catch (retryErr) {
+        lastBatchError = retryErr;
         acceptedCommitted = false;
       }
     } else {
@@ -384,39 +456,138 @@ export async function acceptMissionAssignment(
   // Repli séquentiel vérifié (crée la tâche d'abord puis met à jour l'affectation avec exists(/tasks/...))
   if (!acceptedCommitted) {
     if (!taskAlreadyExists) {
+      const payload = buildTaskPayload();
       try {
-        await setDoc(taskRef, buildTaskPayload());
+        await setDoc(taskRef, payload);
       } catch (taskErr) {
-        handleFirestoreError(taskErr, OperationType.CREATE, `tasks/${deterministicTaskId}`);
+        let finalTaskErr: unknown = taskErr;
+        let resolvedAfterRetry = false;
+        if (isPermissionError(taskErr) && auth.currentUser) {
+          try {
+            await auth.currentUser.getIdToken(true);
+            await setDoc(taskRef, buildTaskPayload());
+            resolvedAfterRetry = true;
+          } catch (retryTaskErr) {
+            finalTaskErr = retryTaskErr;
+          }
+        }
+        if (!resolvedAfterRetry) {
+          // Re-vérifier côté serveur si la tâche n'existait pas déjà malgré la première lecture
+          let existsOnServer = false;
+          try {
+            const recheckSnap = await getDocFromServer(taskRef);
+            existsOnServer = recheckSnap.exists();
+          } catch {
+            existsOnServer = false;
+          }
+          if (!existsOnServer) {
+            console.error('Échec création tâche de mission (diagnostic champs) :', {
+              taskId: deterministicTaskId,
+              authUid: auth.currentUser?.uid,
+              emailVerified: auth.currentUser?.emailVerified,
+              ownerId: payload.ownerId,
+              createdBy: payload.createdBy,
+              creatorNameLen: Array.from(payload.creatorName).length,
+              ownerNameLen: Array.from(payload.ownerName).length,
+              missionId: payload.missionId,
+              assignmentId: payload.assignmentId,
+              assignEmployeeId: currentAssign.employeeId,
+              titleLen: Array.from(payload.title).length,
+              descLen: Array.from(payload.description).length,
+              startAt: payload.startAt,
+              dueAt: payload.dueAt,
+              category: payload.category,
+              priority: payload.priority,
+              subtaskCount: payload.subtaskCount,
+              progressMode: payload.progressMode,
+              attachmentsCount: payload.attachments.length,
+              attachmentsMeta: payload.attachments.map((a) => ({
+                idLen: Array.from(a.id).length,
+                nameLen: Array.from(a.name).length,
+                urlLen: a.url.length,
+                typeLen: Array.from(a.type).length,
+                size: a.size,
+              })),
+              batchError:
+                lastBatchError instanceof Error ? lastBatchError.message : String(lastBatchError || ''),
+            });
+            handleFirestoreError(finalTaskErr, OperationType.CREATE, `tasks/${deterministicTaskId}`);
+          }
+        }
       }
     }
 
     try {
       await updateDoc(assignmentRef, buildAssignPatch());
     } catch (assignErr) {
-      handleFirestoreError(assignErr, OperationType.UPDATE, `missionAssignments/${assignment.id}`);
+      let updatedAfterRetry = false;
+      let finalAssignErr: unknown = assignErr;
+      if (isPermissionError(assignErr) && auth.currentUser) {
+        try {
+          await auth.currentUser.getIdToken(true);
+          await updateDoc(assignmentRef, buildAssignPatch());
+          updatedAfterRetry = true;
+        } catch (retryAssignErr) {
+          finalAssignErr = retryAssignErr;
+        }
+      }
+      if (!updatedAfterRetry) {
+        let alreadyAcceptedTaskId: string | null = null;
+        try {
+          const recheckAssignSnap = await getDocFromServer(assignmentRef);
+          if (recheckAssignSnap.exists()) {
+            const data = recheckAssignSnap.data() as Partial<MissionAssignment>;
+            if (data.acceptanceStatus === 'accepted' && data.taskId) {
+              alreadyAcceptedTaskId = data.taskId;
+            }
+          }
+        } catch {
+          alreadyAcceptedTaskId = null;
+        }
+        if (!alreadyAcceptedTaskId) {
+          handleFirestoreError(finalAssignErr, OperationType.UPDATE, `missionAssignments/${assignment.id}`);
+        }
+        return alreadyAcceptedTaskId;
+      }
     }
   }
 
-  // Créer la checklist indépendante sur la tâche nouvellement créée
+  // Créer la checklist indépendante sur la tâche nouvellement créée (sans réécrire celles déjà présentes)
   if (checklistSteps.length > 0) {
     try {
-      const batch = writeBatch(db);
-      checklistSteps.forEach((stepTitle, idx) => {
-        const subId = `step_${idx + 1}`;
-        batch.set(doc(db, 'tasks', deterministicTaskId, 'subtasks', subId), {
-          title: stepTitle,
-          description: null,
-          order: idx,
-          completed: false,
-          completedBy: null,
-          completedAt: null,
-          ownerId: employee.uid,
-          publicationStatus: 'published',
-          createdAt: serverTimestamp(),
+      const existingSubIds = new Set<string>();
+      if (taskAlreadyExists) {
+        const subtasksCol = collection(db, 'tasks', deterministicTaskId, 'subtasks');
+        try {
+          const subSnap = await getDocsFromServer(subtasksCol);
+          subSnap.docs.forEach((d) => existingSubIds.add(d.id));
+        } catch {
+          const subSnap = await getDocs(subtasksCol);
+          subSnap.docs.forEach((d) => existingSubIds.add(d.id));
+        }
+      }
+
+      const missingSteps = checklistSteps
+        .map((stepTitle, idx) => ({ stepTitle, idx, subId: `step_${idx + 1}` }))
+        .filter((item) => !existingSubIds.has(item.subId));
+
+      if (missingSteps.length > 0) {
+        const batch = writeBatch(db);
+        missingSteps.forEach(({ stepTitle, idx, subId }) => {
+          batch.set(doc(db, 'tasks', deterministicTaskId, 'subtasks', subId), {
+            title: stepTitle,
+            description: null,
+            order: idx,
+            completed: false,
+            completedBy: null,
+            completedAt: null,
+            ownerId: activeUid,
+            publicationStatus: 'published',
+            createdAt: serverTimestamp(),
+          });
         });
-      });
-      await batch.commit();
+        await batch.commit();
+      }
     } catch (error) {
       handleFirestoreError(
         error,
@@ -440,7 +611,7 @@ export async function acceptMissionAssignment(
   }
 
   await recordAuditLog({
-    actorUid: employee.uid,
+    actorUid: activeUid,
     actorName: empName,
     action: 'mission_assignment_accepted',
     entityType: 'assignment',
