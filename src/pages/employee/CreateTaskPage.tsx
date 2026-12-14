@@ -1,14 +1,17 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Loader2, Plus, Trash2, UserCheck } from 'lucide-react';
+import { ClientSelectorField } from '../../components/tasks/ClientSelectorField';
 import { LabelManagerModal, TaskLabelSelector } from '../../components/tasks/TaskLabels';
 import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { useWorkspace } from '../../context/WorkspaceContext';
+import { generateStructuredTaskCode } from '../../services/clients/clientService';
 import { createPersonalTask } from '../../services/tasks/taskService';
 import type { PublicationStatus, TaskPriority } from '../../types';
 import { addDaysISO, getTodayDoualaISO } from '../../utils/dateUtils';
-import { PRIORITY_LABELS, TASK_CATEGORIES } from '../../utils/taskUtils';
+import { PRIORITY_LABELS, ROLE_LABELS, TASK_CATEGORIES } from '../../utils/taskUtils';
 
 interface StepDraft {
   id: string;
@@ -18,12 +21,24 @@ interface StepDraft {
 
 export function CreateTaskPage() {
   const { profile } = useAuth();
+  const { teamDirectory } = useWorkspace();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
   const today = getTodayDoualaISO();
+  const isManagerOrAdmin = profile?.role === 'manager' || profile?.role === 'admin';
+
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
+  const [clientId, setClientId] = useState<string | null>(null);
+  const [clientName, setClientName] = useState<string | null>(null);
+  const [clientCode, setClientCode] = useState<string | null>(null);
+  const [taskCode, setTaskCode] = useState(() =>
+    generateStructuredTaskCode({ prefix: 'WB', dateISO: today })
+  );
+  const [attributionMode, setAttributionMode] = useState<'self' | 'collaborator'>('self');
+  const [assigneeUid, setAssigneeUid] = useState<string>('');
+
   const [startAt, setStartAt] = useState(today);
   const [plannedDate, setPlannedDate] = useState(today);
   const [dueAt, setDueAt] = useState(addDaysISO(today, 3));
@@ -35,6 +50,22 @@ export function CreateTaskPage() {
   const [steps, setSteps] = useState<StepDraft[]>([{ id: '1', title: '', description: '' }]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const activeCollaborators = useMemo(
+    () =>
+      teamDirectory
+        .filter((u) => u.accountStatus === 'active' && u.uid !== profile?.uid)
+        .sort((a, b) => a.firstName.localeCompare(b.firstName, 'fr')),
+    [teamDirectory, profile?.uid]
+  );
+
+  const selectedAssignee = useMemo(
+    () => activeCollaborators.find((u) => u.uid === assigneeUid) || null,
+    [activeCollaborators, assigneeUid]
+  );
+
+  const isAttributingExternally =
+    isManagerOrAdmin && attributionMode === 'collaborator' && Boolean(selectedAssignee);
 
   const addStepRow = () => {
     setSteps((prev) => [...prev, { id: `${Date.now()}_${prev.length}`, title: '', description: '' }]);
@@ -76,26 +107,40 @@ export function CreateTaskPage() {
       setError('La date limite ne peut pas être antérieure à la date de début.');
       return;
     }
+    if (isManagerOrAdmin && attributionMode === 'collaborator' && !selectedAssignee) {
+      setError('Veuillez choisir le collaborateur destinataire ou repasser en organisation personnelle.');
+      return;
+    }
 
     setSubmitting(true);
     try {
       const taskId = await createPersonalTask(profile, {
         title,
         description,
+        clientId,
+        clientName,
+        clientCode,
+        taskCode,
+        assigneeUid: selectedAssignee ? selectedAssignee.uid : null,
+        assigneeName: selectedAssignee
+          ? `${selectedAssignee.firstName} ${selectedAssignee.lastName}`.trim()
+          : null,
         startAt,
         plannedDate,
         dueAt,
         priority,
         category,
         labelIds: selectedLabelIds,
-        publicationStatus,
+        publicationStatus: isAttributingExternally ? 'published' : publicationStatus,
         subtasks: steps.filter((s) => s.title.trim().length > 0),
         attachments,
       });
       showToast(
-        publicationStatus === 'published'
-          ? 'Tâche créée et publiée dans l’espace commun.'
-          : 'Tâche enregistrée en brouillon privé.'
+        isAttributingExternally && selectedAssignee
+          ? `Tâche [${taskCode}] attribuée à ${selectedAssignee.firstName} ${selectedAssignee.lastName} et notifiée.`
+          : publicationStatus === 'published'
+          ? `Tâche [${taskCode}] créée et publiée dans l’espace commun.`
+          : `Tâche [${taskCode}] enregistrée en brouillon privé.`
       );
       navigate(`/taches/${taskId}`);
     } catch (err) {
@@ -145,6 +190,96 @@ export function CreateTaskPage() {
       )}
 
       <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-6 space-y-5">
+        <ClientSelectorField
+          clientId={clientId}
+          clientName={clientName}
+          clientCode={clientCode}
+          codeValue={taskCode}
+          prefix="WB"
+          dateISO={plannedDate || startAt}
+          disabled={submitting}
+          onClientChange={(next) => {
+            setClientId(next.clientId);
+            setClientName(next.clientName);
+            setClientCode(next.clientCode);
+          }}
+          onCodeChange={setTaskCode}
+        />
+
+        {/* Organisation personnelle ou Attribution à un collaborateur */}
+        <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-700/80 bg-white dark:bg-[#0F172A]/60 space-y-3">
+          <div className="flex items-center gap-2">
+            <UserCheck className="w-4 h-4 text-[#3578C8] dark:text-blue-400" />
+            <div>
+              <p className="text-xs font-bold uppercase tracking-wide text-[#172D4D] dark:text-slate-100">
+                Affectation de la tâche
+              </p>
+              <p className="text-[11px] text-[#667085] dark:text-slate-400">
+                {isManagerOrAdmin
+                  ? 'Organisez votre propre tâche ou attribuez-la directement à un collaborateur.'
+                  : 'Tâche organisée pour votre propre suivi (visibilité privée ou publiée dans l’espace commun).'}
+              </p>
+            </div>
+          </div>
+
+          {isManagerOrAdmin && (
+            <div className="space-y-3">
+              <div className="inline-flex flex-wrap items-center bg-[#F4F6FA] dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700 rounded-lg p-1 gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttributionMode('self');
+                    setAssigneeUid('');
+                  }}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                    attributionMode === 'self'
+                      ? 'bg-[#172D4D] dark:bg-[#3578C8] text-white'
+                      : 'text-[#667085] dark:text-slate-400 hover:text-[#172D4D] dark:hover:text-slate-100'
+                  }`}
+                >
+                  Organiser ma propre tâche
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAttributionMode('collaborator')}
+                  className={`px-3 py-1.5 text-xs font-semibold rounded-md cursor-pointer ${
+                    attributionMode === 'collaborator'
+                      ? 'bg-[#172D4D] dark:bg-[#3578C8] text-white'
+                      : 'text-[#667085] dark:text-slate-400 hover:text-[#172D4D] dark:hover:text-slate-100'
+                  }`}
+                >
+                  Attribuer à un collaborateur
+                </button>
+              </div>
+
+              {attributionMode === 'collaborator' && (
+                <div>
+                  <label
+                    htmlFor="task-assignee"
+                    className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5"
+                  >
+                    Collaborateur destinataire *
+                  </label>
+                  <select
+                    id="task-assignee"
+                    value={assigneeUid}
+                    onChange={(e) => setAssigneeUid(e.target.value)}
+                    className="w-full px-3 py-2.5 text-sm bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100"
+                  >
+                    <option value="">Sélectionner un collaborateur actif…</option>
+                    {activeCollaborators.map((u) => (
+                      <option key={u.uid} value={u.uid}>
+                        {u.firstName} {u.lastName} — {u.position || ROLE_LABELS[u.role]}
+                        {u.department ? ` (${u.department})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
         <div>
           <label
             htmlFor="task-title"
@@ -337,24 +472,37 @@ export function CreateTaskPage() {
         </div>
 
         {/* Submit Actions */}
-        <div className="pt-5 border-t border-slate-200 dark:border-slate-700/80 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-3">
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleSave('draft')}
-            className="px-4 py-2.5 text-sm font-semibold text-[#172D4D] dark:text-slate-200 bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
-          >
-            Enregistrer en brouillon
-          </button>
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleSave('published')}
-            className="px-5 py-2.5 text-sm font-semibold text-white bg-[#3578C8] hover:bg-[#2a63a8] rounded-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-          >
-            {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-            <span>Publier la tâche</span>
-          </button>
+        <div className="pt-5 border-t border-slate-200 dark:border-slate-700/80 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-between gap-3">
+          {isAttributingExternally ? (
+            <p className="text-xs text-[#667085] dark:text-slate-400">
+              L’attribution à un collaborateur publie la tâche et lui envoie une notification en direct.
+            </p>
+          ) : (
+            <span />
+          )}
+          <div className="flex flex-col-reverse sm:flex-row items-stretch sm:items-center gap-3">
+            {!isAttributingExternally && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleSave('draft')}
+                className="px-4 py-2.5 text-sm font-semibold text-[#172D4D] dark:text-slate-200 bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-50"
+              >
+                Enregistrer en brouillon
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={submitting}
+              onClick={() => handleSave('published')}
+              className="px-5 py-2.5 text-sm font-semibold text-white bg-[#3578C8] hover:bg-[#2a63a8] rounded-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+            >
+              {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
+              <span>
+                {isAttributingExternally ? 'Attribuer & Publier la tâche' : 'Publier la tâche'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
 

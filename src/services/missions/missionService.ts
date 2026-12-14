@@ -25,6 +25,7 @@ import type {
 import { addDaysISO, getTodayDoualaISO } from '../../utils/dateUtils';
 import { sanitizeText } from '../../utils/taskUtils';
 import { recordAuditLog } from '../audit/auditService';
+import { generateStructuredTaskCode, normalizeClientCode } from '../clients/clientService';
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
@@ -46,6 +47,10 @@ export interface CreateMissionInput {
   dueAt: string;
   priority: TaskPriority;
   category: string;
+  clientId?: string | null;
+  clientName?: string | null;
+  clientCode?: string | null;
+  missionCode?: string | null;
   checklistTemplate: string[];
   assignees: UserPublic[];
   attachments?: ChatAttachment[];
@@ -128,11 +133,26 @@ export async function createAndPublishMission(
   const uniqueAssignees = Array.from(new Map(input.assignees.map((u) => [u.uid, u])).values()).slice(0, 50);
   const assignedIds = uniqueAssignees.map((u) => u.uid);
 
+  const cleanClientCode = input.clientCode ? normalizeClientCode(input.clientCode) : null;
+  const cleanClientName = input.clientName ? sanitizeText(input.clientName, 120) : null;
+  const cleanClientId = input.clientId ? sanitizeText(input.clientId, 128) : null;
+  const finalMissionCode =
+    sanitizeText(input.missionCode || '', 40).toUpperCase() ||
+    generateStructuredTaskCode({
+      clientCode: cleanClientCode,
+      prefix: 'MS',
+      dateISO: input.startAt,
+    });
+
   const now = serverTimestamp();
 
   try {
     // 1. Créer d'abord le document parent mission
     await setDoc(missionRef, {
+      missionCode: finalMissionCode,
+      clientId: cleanClientId,
+      clientName: cleanClientName,
+      clientCode: cleanClientCode,
       title: sanitizeText(input.title, 200),
       description: sanitizeText(input.description, 4000),
       objectives: sanitizeText(input.objectives, 2000),
@@ -156,9 +176,18 @@ export async function createAndPublishMission(
     for (const emp of uniqueAssignees) {
       const assignmentId = `${missionId}_${emp.uid}`.slice(0, 128);
       const empName = sanitizeText(`${emp.firstName} ${emp.lastName}`.trim(), 160) || 'Collaborateur';
+      const assignTaskCode = generateStructuredTaskCode({
+        clientCode: cleanClientCode,
+        prefix: 'WB',
+        dateISO: input.startAt,
+      });
       batch.set(doc(db, 'missionAssignments', assignmentId), {
         missionId,
         missionTitle: sanitizeText(input.title, 200) || 'Mission',
+        taskCode: assignTaskCode,
+        clientId: cleanClientId,
+        clientName: cleanClientName,
+        clientCode: cleanClientCode,
         employeeId: emp.uid,
         employeeName: empName,
         assignedBy: manager.uid,
@@ -182,11 +211,12 @@ export async function createAndPublishMission(
       });
 
       const notifRef = doc(collection(db, 'notifications'));
+      const clientText = cleanClientName ? ` (Client : ${cleanClientName})` : '';
       batch.set(notifRef, {
         recipientId: emp.uid,
         type: 'mission_assigned',
-        title: `Nouvelle mission attribuée : ${sanitizeText(input.title, 150)}`,
-        message: `${managerName} vous a confié une mission à échéance du ${input.dueAt}. Veuillez l’accepter ou indiquer un motif de refus.`,
+        title: `Nouvelle mission [${assignTaskCode}] : ${sanitizeText(input.title, 130)}`,
+        message: `${managerName} vous a confié une mission${clientText} à échéance du ${input.dueAt}. Veuillez l’accepter ou indiquer un motif de refus.`,
         entityType: 'assignment',
         entityId: assignmentId,
         readAt: null,
@@ -203,6 +233,8 @@ export async function createAndPublishMission(
       entityType: 'mission',
       entityId: missionId,
       metadata: {
+        missionCode: finalMissionCode,
+        clientName: cleanClientName,
         title: sanitizeText(input.title, 200),
         assigneeCount: uniqueAssignees.length,
       },
@@ -344,9 +376,27 @@ export async function acceptMissionAssignment(
     return true;
   });
 
+  const resolvedClientId =
+    sanitizeCodePoints(missionData.clientId || currentAssign.clientId || assignment.clientId || '', 128) || null;
+  const resolvedClientName =
+    sanitizeCodePoints(missionData.clientName || currentAssign.clientName || assignment.clientName || '', 120) || null;
+  const resolvedClientCode =
+    sanitizeCodePoints(missionData.clientCode || currentAssign.clientCode || assignment.clientCode || '', 16) || null;
+  const resolvedTaskCode =
+    sanitizeCodePoints(currentAssign.taskCode || assignment.taskCode || '', 40) ||
+    generateStructuredTaskCode({
+      clientCode: resolvedClientCode,
+      prefix: 'WB',
+      dateISO: safeStartAt,
+    });
+
   const buildTaskPayload = () => {
     const ts = serverTimestamp();
     return {
+      taskCode: resolvedTaskCode,
+      clientId: resolvedClientId,
+      clientName: resolvedClientName,
+      clientCode: resolvedClientCode,
       title: safeTitle,
       description: sanitizeCodePoints(
         [
@@ -392,6 +442,18 @@ export async function acceptMissionAssignment(
       acceptedAt: ts,
       updatedAt: ts,
     };
+    if (!currentAssign.taskCode && resolvedTaskCode) {
+      patch.taskCode = resolvedTaskCode;
+    }
+    if (!currentAssign.clientId && resolvedClientId) {
+      patch.clientId = resolvedClientId;
+    }
+    if (!currentAssign.clientName && resolvedClientName) {
+      patch.clientName = resolvedClientName;
+    }
+    if (!currentAssign.clientCode && resolvedClientCode) {
+      patch.clientCode = resolvedClientCode;
+    }
     // Réparer tout champ requis manquant ou vide sur l'affectation existante pour satisfaire isValidMissionAssignment
     if (!currentAssign.missionTitle || currentAssign.missionTitle.trim().length < 1) {
       patch.missionTitle = safeTitle;

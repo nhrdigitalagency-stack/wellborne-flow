@@ -9,6 +9,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  ClipboardEdit,
   FilePlus2,
   FolderKanban,
   Globe,
@@ -33,6 +34,7 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { logoutUser } from '../../services/auth/authService';
 import { clearPendingAuthRedirect, saveLastAuthenticatedRoute } from '../../utils/routePersistence';
 import { ROLE_LABELS } from '../../utils/taskUtils';
+import { WhatsAppNotificationCenter } from '../notifications/WhatsAppNotificationCenter';
 import { PWAInstallButton } from '../pwa/PWAInstallButton';
 import { UserAvatar } from '../ui/Primitives';
 import { GlobalSearchBar } from './GlobalSearchBar';
@@ -51,6 +53,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/espace-commun': 'Espace commun',
   '/mes-missions': 'Mes missions',
   '/planning': 'Planning personnel',
+  '/bilan-journalier': 'Bilan journalier des travaux',
   '/messagerie': 'Messagerie interne',
   '/notifications': 'Centre de notifications',
   '/mes-rapports': 'Mes rapports',
@@ -106,6 +109,7 @@ export function AppLayout() {
       { to: '/espace-commun', label: 'Espace commun', icon: Globe },
       { to: '/mes-missions', label: 'Mes missions', icon: Target, badge: pendingMyMissionsCount },
       { to: '/planning', label: 'Planning', icon: Calendar },
+      { to: '/bilan-journalier', label: 'Bilan 15h30', icon: ClipboardEdit },
       { to: '/messagerie', label: 'Messagerie', icon: MessageSquare, badge: undefined },
       { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount },
       { to: '/mes-rapports', label: 'Mes rapports', icon: BarChart3 },
@@ -419,6 +423,8 @@ export function AppLayout() {
           <Outlet />
         </main>
       </div>
+
+      <WhatsAppNotificationCenter />
     </div>
   );
 }

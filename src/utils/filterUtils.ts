@@ -7,6 +7,7 @@ export interface CombinedTaskFilterState {
   search: string;
   priority: string; // 'all' | TaskPriority
   department: string; // 'all' | string
+  client?: string; // 'all' | 'internal' | clientName or clientId
   labelFilter: string; // 'all' | specific labelId
   selectedLabelIds: string[]; // multi-select custom labels support
   status: string; // 'all' | 'overdue' | TaskStatus
@@ -22,6 +23,7 @@ export const DEFAULT_FILTER_STATE: CombinedTaskFilterState = {
   search: '',
   priority: 'all',
   department: 'all',
+  client: 'all',
   labelFilter: 'all',
   selectedLabelIds: [],
   status: 'all',
@@ -119,6 +121,7 @@ export interface FilterCountSummary {
   filtered: number;
   byPriority: Record<TaskPriority | 'all', number>;
   byDepartment: Record<string, number>;
+  byClient: Record<string, number>;
   byLabel: Record<string, number>;
   byStatus: Record<string, number>;
   byPayment: Record<string, number>;
@@ -150,6 +153,7 @@ export function applyCombinedTaskFilters(
     filtered: 0,
     byPriority: { all: tasks.length, low: 0, normal: 0, high: 0, urgent: 0 },
     byDepartment: {},
+    byClient: { internal: 0 },
     byLabel: {},
     byStatus: { all: tasks.length, overdue: 0 },
     byPayment: { all: tasks.length, settled: 0, unsettled: 0, pending_review: 0 },
@@ -166,6 +170,14 @@ export function applyCombinedTaskFilters(
     const dep = resolveTaskDepartment(t, userDirectory, labelMap);
     if (dep) {
       counts.byDepartment[dep] = (counts.byDepartment[dep] || 0) + 1;
+    }
+
+    // Client
+    if (t.clientName && t.clientName.trim()) {
+      const cKey = t.clientName.trim();
+      counts.byClient[cKey] = (counts.byClient[cKey] || 0) + 1;
+    } else {
+      counts.byClient.internal = (counts.byClient.internal || 0) + 1;
     }
 
     // Étiquettes
@@ -193,6 +205,9 @@ export function applyCombinedTaskFilters(
     if (
       combinedQuery &&
       !matchesKeywords(combinedQuery, [
+        t.taskCode,
+        t.clientName,
+        t.clientCode,
         t.title,
         t.description,
         t.category,
@@ -215,6 +230,18 @@ export function applyCombinedTaskFilters(
       const taskDep = resolveTaskDepartment(t, userDirectory, labelMap);
       if (!taskDep || taskDep.toLowerCase() !== filters.department.toLowerCase()) {
         return false;
+      }
+    }
+
+    // 3b. Filtre Client
+    if (filters.client && filters.client !== 'all') {
+      if (filters.client === 'internal') {
+        if (t.clientName && t.clientName.trim()) return false;
+      } else {
+        const matchByName =
+          t.clientName && t.clientName.trim().toLowerCase() === filters.client.toLowerCase();
+        const matchById = t.clientId && t.clientId === filters.client;
+        if (!matchByName && !matchById) return false;
       }
     }
 
@@ -269,6 +296,7 @@ export function applyCombinedTaskFilters(
   if (filters.search.trim()) activeFilterCount += 1;
   if (filters.priority !== 'all') activeFilterCount += 1;
   if (filters.department !== 'all') activeFilterCount += 1;
+  if (filters.client && filters.client !== 'all') activeFilterCount += 1;
   if (filters.labelFilter !== 'all') activeFilterCount += 1;
   if (filters.selectedLabelIds.length > 0) activeFilterCount += filters.selectedLabelIds.length;
   if (filters.status !== 'all') activeFilterCount += 1;
@@ -323,6 +351,15 @@ export function buildActiveFilterPills(
       type: 'department',
       label: 'Département',
       valueLabel: filters.department,
+    });
+  }
+
+  if (filters.client && filters.client !== 'all') {
+    pills.push({
+      key: 'client',
+      type: 'client',
+      label: 'Client',
+      valueLabel: filters.client === 'internal' ? 'Travail interne' : filters.client,
     });
   }
 

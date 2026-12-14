@@ -24,6 +24,7 @@ import { RegisterPage } from './pages/auth/RegisterPage';
 import { VerifyEmailPage } from './pages/auth/VerifyEmailPage';
 import { CalendarPage } from './pages/employee/CalendarPage';
 import { CreateTaskPage } from './pages/employee/CreateTaskPage';
+import { DailyCheckinPage } from './pages/employee/DailyCheckinPage';
 import { EmployeeDashboardPage } from './pages/employee/EmployeeDashboardPage';
 import { MessengerPage } from './pages/employee/MessengerPage';
 import { MyMissionsPage } from './pages/employee/MyMissionsPage';
@@ -97,6 +98,7 @@ export default function App() {
                   <Route path="/planning" element={<CalendarPage teamMode={false} />} />
                   <Route path="/messagerie" element={<MessengerPage />} />
                   <Route path="/notifications" element={<NotificationsPage />} />
+                  <Route path="/bilan-journalier" element={<DailyCheckinPage />} />
                   <Route path="/mes-rapports" element={<ReportsPage allowCollective={false} />} />
                   <Route path="/profil" element={<ProfileSettingsPage initialTab="profile" />} />
                   <Route path="/parametres" element={<ProfileSettingsPage initialTab="preferences" />} />

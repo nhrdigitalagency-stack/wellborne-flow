@@ -45,12 +45,27 @@ export interface OrganizationSettings {
   companyName: string;
   timezone: string;
   reminderTime: string;
+  dailyCheckinTime?: string;
   unsettledReminderTime?: string;
   requireAdminActivation: boolean;
   requirePersonalTaskApproval: boolean;
   weeklyReportDay: 'monday' | 'sunday';
   weeklyReportTime: string;
   updatedBy: string;
+  updatedAt: Timestamp;
+}
+
+export interface ClientRecord {
+  id: string;
+  name: string;
+  code: string;
+  sector?: string;
+  contactName?: string;
+  contactEmail?: string;
+  workspaceVisibility: 'company';
+  createdBy: string;
+  creatorName: string;
+  createdAt: Timestamp;
   updatedAt: Timestamp;
 }
 
@@ -86,6 +101,10 @@ export interface TaskLabel {
 
 export interface Task {
   id: string;
+  taskCode?: string | null;
+  clientId?: string | null;
+  clientName?: string | null;
+  clientCode?: string | null;
   title: string;
   description: string;
   createdBy: string;
@@ -149,6 +168,10 @@ export type MissionStatus = 'draft' | 'published' | 'closed' | 'cancelled';
 
 export interface Mission {
   id: string;
+  missionCode?: string | null;
+  clientId?: string | null;
+  clientName?: string | null;
+  clientCode?: string | null;
   title: string;
   description: string;
   objectives: string;
@@ -180,6 +203,10 @@ export interface MissionAssignment {
   id: string;
   missionId: string;
   missionTitle: string;
+  taskCode?: string | null;
+  clientId?: string | null;
+  clientName?: string | null;
+  clientCode?: string | null;
   employeeId: string;
   employeeName: string;
   assignedBy: string;
@@ -209,6 +236,7 @@ export type NotificationType =
   | 'mission_assigned'
   | 'mission_accepted'
   | 'mission_rejected'
+  | 'task_assigned'
   | 'task_due_soon'
   | 'task_overdue'
   | 'comment_added'
@@ -216,6 +244,7 @@ export type NotificationType =
   | 'work_approved'
   | 'changes_requested'
   | 'daily_reminder'
+  | 'daily_checkin_15h30'
   | 'account_activated'
   | 'task_first_validated'
   | 'task_final_validated'
@@ -228,10 +257,34 @@ export interface AppNotification {
   type: NotificationType;
   title: string;
   message: string;
-  entityType: 'task' | 'mission' | 'assignment' | 'report' | 'account' | 'message';
+  entityType: 'task' | 'mission' | 'assignment' | 'report' | 'account' | 'message' | 'daily_report' | 'client';
   entityId: string;
   readAt?: Timestamp | null;
   createdAt: Timestamp;
+}
+
+export interface DailyWorkTaskSummary {
+  taskId: string;
+  taskCode?: string | null;
+  title: string;
+  clientName?: string | null;
+}
+
+export interface DailyWorkReport {
+  id: string;
+  userId: string;
+  userName: string;
+  department?: string | null;
+  localDate: string; // YYYY-MM-DD
+  achievements: string;
+  tasksWorked: DailyWorkTaskSummary[];
+  clientNames: string[];
+  blockers?: string | null;
+  nextDayPlan?: string | null;
+  hoursSpent?: number | null;
+  workspaceVisibility: 'company';
+  createdAt: Timestamp;
+  updatedAt: Timestamp;
 }
 
 export interface TaskComment {
@@ -324,7 +377,9 @@ export interface AuditLog {
     | 'report'
     | 'settings'
     | 'reminder'
-    | 'label';
+    | 'label'
+    | 'client'
+    | 'daily_report';
   entityId: string;
   timestamp: Timestamp;
   metadata?: Record<string, unknown>;

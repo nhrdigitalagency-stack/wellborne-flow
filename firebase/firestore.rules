@@ -142,7 +142,7 @@ service cloud.firestore {
       data.keys().hasOnly([
         'companyName', 'timezone', 'reminderTime', 'requireAdminActivation',
         'requirePersonalTaskApproval', 'weeklyReportDay', 'weeklyReportTime',
-        'unsettledReminderTime', 'updatedBy', 'updatedAt'
+        'dailyCheckinTime', 'unsettledReminderTime', 'updatedBy', 'updatedAt'
       ]) &&
       data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 120 &&
       data.timezone is string && data.timezone.size() >= 1 && data.timezone.size() <= 64 &&
@@ -151,6 +151,9 @@ service cloud.firestore {
       data.requirePersonalTaskApproval is bool &&
       data.weeklyReportDay in ['monday', 'sunday'] &&
       data.weeklyReportTime is string && data.weeklyReportTime.size() == 5 && data.weeklyReportTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$') &&
+      (!('dailyCheckinTime' in data) || data.dailyCheckinTime == null || (
+        data.dailyCheckinTime is string && data.dailyCheckinTime.size() == 5 && data.dailyCheckinTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
+      )) &&
       (!('unsettledReminderTime' in data) || data.unsettledReminderTime == null || (
         data.unsettledReminderTime is string && data.unsettledReminderTime.size() == 5 && data.unsettledReminderTime.matches('^([01][0-9]|2[0-3]):[0-5][0-9]$')
       )) &&
@@ -166,6 +169,7 @@ service cloud.firestore {
         'subtaskCount', 'completedSubtaskCount', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
+        'taskCode', 'clientId', 'clientName', 'clientCode',
         'title', 'description', 'createdBy', 'creatorName', 'ownerId', 'ownerName',
         'source', 'missionId', 'assignmentId', 'startAt', 'plannedDate', 'dueAt',
         'priority', 'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
@@ -175,6 +179,10 @@ service cloud.firestore {
         'paymentStatus', 'archivedAt', 'settledAt', 'settledBy',
         'createdAt', 'updatedAt'
       ]) &&
+      isValidOptionalString(data, 'taskCode', 40) &&
+      isValidOptionalString(data, 'clientId', 128) &&
+      isValidOptionalString(data, 'clientName', 120) &&
+      isValidOptionalString(data, 'clientCode', 16) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
       data.description is string && data.description.size() <= 4000 &&
       isValidId(data.createdBy) &&
@@ -241,10 +249,15 @@ service cloud.firestore {
         'assignedEmployeeIds', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
+        'missionCode', 'clientId', 'clientName', 'clientCode',
         'title', 'description', 'objectives', 'instructions', 'createdBy', 'creatorName',
         'startAt', 'dueAt', 'priority', 'status', 'category', 'checklistTemplate',
         'assignedEmployeeIds', 'attachments', 'createdAt', 'updatedAt'
       ]) &&
+      isValidOptionalString(data, 'missionCode', 40) &&
+      isValidOptionalString(data, 'clientId', 128) &&
+      isValidOptionalString(data, 'clientName', 120) &&
+      isValidOptionalString(data, 'clientCode', 16) &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
       data.description is string && data.description.size() <= 4000 &&
       data.objectives is string && data.objectives.size() <= 2000 &&
@@ -272,7 +285,8 @@ service cloud.firestore {
         'priority', 'startAt', 'dueAt', 'createdAt', 'updatedAt'
       ]) &&
       data.keys().hasOnly([
-        'missionId', 'missionTitle', 'employeeId', 'employeeName', 'assignedBy',
+        'missionId', 'missionTitle', 'taskCode', 'clientId', 'clientName', 'clientCode',
+        'employeeId', 'employeeName', 'assignedBy',
         'assignedByName', 'acceptanceStatus', 'workStatus', 'taskId', 'progress',
         'priority', 'startAt', 'dueAt', 'acceptedAt', 'rejectedAt', 'rejectionReason',
         'submittedAt', 'submissionNote', 'reviewedAt', 'reviewComment',
@@ -280,6 +294,10 @@ service cloud.firestore {
       ]) &&
       isValidId(data.missionId) &&
       data.missionTitle is string && data.missionTitle.size() >= 1 && data.missionTitle.size() <= 200 &&
+      isValidOptionalString(data, 'taskCode', 40) &&
+      isValidOptionalString(data, 'clientId', 128) &&
+      isValidOptionalString(data, 'clientName', 120) &&
+      isValidOptionalString(data, 'clientCode', 16) &&
       isValidId(data.employeeId) &&
       data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 160 &&
       isValidId(data.assignedBy) &&
@@ -315,15 +333,15 @@ service cloud.firestore {
       isValidId(data.recipientId) &&
       data.type in [
         'mission_assigned', 'mission_accepted', 'mission_rejected',
-        'task_due_soon', 'task_overdue', 'comment_added',
+        'task_assigned', 'task_due_soon', 'task_overdue', 'comment_added',
         'work_submitted', 'work_approved', 'changes_requested',
-        'daily_reminder', 'account_activated',
+        'daily_reminder', 'daily_checkin_15h30', 'account_activated',
         'task_first_validated', 'task_final_validated',
         'task_settlement_updated', 'unsettled_tasks_21h'
       ] &&
       data.title is string && data.title.size() >= 1 && data.title.size() <= 200 &&
       data.message is string && data.message.size() >= 1 && data.message.size() <= 2000 &&
-      data.entityType in ['task', 'mission', 'assignment', 'report', 'account', 'message'] &&
+      data.entityType in ['task', 'mission', 'assignment', 'report', 'account', 'message', 'daily_report', 'client'] &&
       data.entityId is string && data.entityId.size() <= 128 &&
       isValidOptionalTimestamp(data, 'readAt') &&
       data.createdAt is timestamp;
@@ -390,7 +408,7 @@ service cloud.firestore {
       isValidId(data.userId) &&
       isValidId(data.taskId) &&
       data.localDate is string && data.localDate.size() == 10 && data.localDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
-      data.reminderType in ['daily_20h', 'manual_admin', 'daily_21h_unsettled', 'manual_21h_unsettled'] &&
+      data.reminderType in ['daily_20h', 'manual_admin', 'daily_21h_unsettled', 'manual_21h_unsettled', 'daily_15h30_checkin', 'manual_15h30_checkin'] &&
       data.sentAt is timestamp;
     }
 
@@ -404,7 +422,7 @@ service cloud.firestore {
       isValidId(data.actorUid) &&
       data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 160 &&
       data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
-      data.entityType in ['user', 'task', 'subtask', 'mission', 'assignment', 'report', 'settings', 'reminder', 'label'] &&
+      data.entityType in ['user', 'task', 'subtask', 'mission', 'assignment', 'report', 'settings', 'reminder', 'label', 'client', 'daily_report'] &&
       data.entityId is string && data.entityId.size() >= 1 && data.entityId.size() <= 128 &&
       data.timestamp is timestamp &&
       (!('metadata' in data) || data.metadata is map);
@@ -451,6 +469,65 @@ service cloud.firestore {
       isValidAttachments(data.attachments) &&
       (data.content.size() > 0 || data.attachments.size() > 0) &&
       data.createdAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll([
+        'name', 'code', 'workspaceVisibility', 'createdBy', 'creatorName', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'name', 'code', 'sector', 'contactName', 'contactEmail',
+        'workspaceVisibility', 'createdBy', 'creatorName', 'createdAt', 'updatedAt'
+      ]) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.code is string && data.code.size() >= 2 && data.code.size() <= 16 && data.code.matches('^[A-Z0-9\\-]+$') &&
+      isValidOptionalString(data, 'sector', 80) &&
+      isValidOptionalString(data, 'contactName', 120) &&
+      isValidOptionalString(data, 'contactEmail', 254) &&
+      data.workspaceVisibility == 'company' &&
+      isValidId(data.createdBy) &&
+      data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 160 &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
+    }
+
+    function isValidDailyWorkTasks(listData) {
+      return listData is list && listData.size() <= 20 &&
+        (listData.size() == 0 || (
+          listData[0] is map &&
+          listData[0].keys().hasAll(['taskId', 'title']) &&
+          listData[0].keys().hasOnly(['taskId', 'taskCode', 'title', 'clientName']) &&
+          listData[0].taskId is string && listData[0].taskId.size() >= 1 && listData[0].taskId.size() <= 128 &&
+          listData[0].title is string && listData[0].title.size() >= 1 && listData[0].title.size() <= 200 &&
+          isValidOptionalString(listData[0], 'taskCode', 40) &&
+          isValidOptionalString(listData[0], 'clientName', 120)
+        ));
+    }
+
+    function isValidDailyWorkReport(data) {
+      return data.keys().hasAll([
+        'userId', 'userName', 'localDate', 'achievements', 'tasksWorked', 'clientNames',
+        'workspaceVisibility', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'userId', 'userName', 'department', 'localDate', 'achievements',
+        'tasksWorked', 'clientNames', 'blockers', 'nextDayPlan', 'hoursSpent',
+        'workspaceVisibility', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.userId) &&
+      data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 160 &&
+      isValidOptionalString(data, 'department', 120) &&
+      data.localDate is string && data.localDate.size() == 10 && data.localDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
+      data.achievements is string && data.achievements.size() >= 1 && data.achievements.size() <= 4000 &&
+      isValidDailyWorkTasks(data.tasksWorked) &&
+      data.clientNames is list && data.clientNames.size() <= 15 &&
+      (data.clientNames.size() == 0 || data.clientNames[0] is string) &&
+      isValidOptionalString(data, 'blockers', 2000) &&
+      isValidOptionalString(data, 'nextDayPlan', 2000) &&
+      (!('hoursSpent' in data) || data.hoursSpent == null || (data.hoursSpent is number && data.hoursSpent >= 0 && data.hoursSpent <= 24)) &&
+      data.workspaceVisibility == 'company' &&
+      data.createdAt is timestamp &&
+      data.updatedAt is timestamp;
     }
 
     // =========================================================================
@@ -547,7 +624,7 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly([
           'companyName', 'timezone', 'reminderTime', 'requireAdminActivation',
           'requirePersonalTaskApproval', 'weeklyReportDay', 'weeklyReportTime',
-          'unsettledReminderTime', 'updatedBy', 'updatedAt'
+          'dailyCheckinTime', 'unsettledReminderTime', 'updatedBy', 'updatedAt'
         ]);
 
       allow delete: if false;
@@ -573,15 +650,20 @@ service cloud.firestore {
       allow create: if isVerified() && isValidId(taskId) && isValidTask(incoming()) &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        incoming().ownerId == request.auth.uid &&
         incoming().status in ['todo', 'in_progress', 'blocked'] &&
         (!('paymentStatus' in incoming()) || incoming().paymentStatus == null) &&
         (!('archivedAt' in incoming()) || incoming().archivedAt == null) &&
         (!('secondValidatedBy' in incoming()) || incoming().secondValidatedBy == null) &&
         isActiveUser() &&
         (
-          (incoming().source == 'personal' && incoming().createdBy == request.auth.uid) ||
+          (incoming().source == 'personal' && incoming().createdBy == request.auth.uid &&
+            (
+              incoming().ownerId == request.auth.uid ||
+              (isManager() && exists(/databases/$(database)/documents/usersPublic/$(incoming().ownerId)))
+            )
+          ) ||
           (incoming().source == 'mission' &&
+            incoming().ownerId == request.auth.uid &&
             'missionId' in incoming() && incoming().missionId is string &&
             'assignmentId' in incoming() && incoming().assignmentId is string &&
             exists(/databases/$(database)/documents/missions/$(incoming().missionId)) &&
@@ -606,6 +688,7 @@ service cloud.firestore {
                'secondValidatedBy' in incoming() && incoming().secondValidatedBy is string)
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'taskCode', 'clientId', 'clientName', 'clientCode',
               'title', 'description', 'startAt', 'plannedDate', 'dueAt', 'priority',
               'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
               'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'attachments',
@@ -630,6 +713,7 @@ service cloud.firestore {
               incoming().publicationStatus == 'published'
             )) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'taskCode', 'clientId', 'clientName', 'clientCode',
               'title', 'description', 'startAt', 'plannedDate', 'dueAt', 'priority',
               'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
               'subtaskCount', 'completedSubtaskCount', 'deletedAt', 'attachments',
@@ -675,7 +759,8 @@ service cloud.firestore {
           (
             (get(/databases/$(database)/documents/tasks/$(taskId)).data.ownerId == request.auth.uid &&
              incoming().ownerId == request.auth.uid) ||
-            (isAdmin() &&
+            (isManager() &&
+             (isAdmin() || get(/databases/$(database)/documents/tasks/$(taskId)).data.createdBy == request.auth.uid) &&
              incoming().ownerId == get(/databases/$(database)/documents/tasks/$(taskId)).data.ownerId)
           );
 
@@ -732,11 +817,13 @@ service cloud.firestore {
         isManager() &&
         (
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'missionCode', 'clientId', 'clientName', 'clientCode',
             'title', 'description', 'objectives', 'instructions', 'startAt', 'dueAt',
             'priority', 'status', 'category', 'checklistTemplate', 'assignedEmployeeIds', 'attachments', 'updatedAt'
           ])) ||
           (!(existing().status in ['closed', 'cancelled']) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
+              'missionCode', 'clientId', 'clientName', 'clientCode',
               'title', 'description', 'objectives', 'instructions', 'startAt', 'dueAt',
               'priority', 'status', 'category', 'checklistTemplate', 'assignedEmployeeIds', 'attachments', 'updatedAt'
             ]))
@@ -809,7 +896,8 @@ service cloud.firestore {
             ) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'acceptanceStatus', 'workStatus', 'taskId', 'acceptedAt', 'updatedAt',
-              'missionTitle', 'employeeName', 'assignedByName', 'startAt', 'dueAt', 'priority', 'progress'
+              'missionTitle', 'taskCode', 'clientId', 'clientName', 'clientCode',
+              'employeeName', 'assignedByName', 'startAt', 'dueAt', 'priority', 'progress'
             ])) ||
           // Action 3: Employee rejects pending mission with mandatory reason
           (existing().employeeId == request.auth.uid &&
@@ -962,7 +1050,8 @@ service cloud.firestore {
         incoming().sentAt == request.time &&
         (
           isAdmin() ||
-          (isActiveUser() && incoming().userId == request.auth.uid && incoming().reminderType == 'daily_21h_unsettled')
+          (isActiveUser() && incoming().userId == request.auth.uid &&
+            incoming().reminderType in ['daily_21h_unsettled', 'daily_15h30_checkin'])
         );
 
       allow update: if false;
@@ -1040,6 +1129,70 @@ service cloud.firestore {
 
       allow update: if false;
       allow delete: if isVerified() && isValidId(messageId) && (existing().senderId == request.auth.uid || isAdmin());
+    }
+
+    // =========================================================================
+    // 15. CLIENTS (COMPANY CLIENT DIRECTORY FOR TASK CODIFICATION)
+    // =========================================================================
+    match /clients/{clientId} {
+      allow get: if isVerified() && isValidId(clientId) && isActiveUser();
+      allow list: if isVerified() && resource.data.workspaceVisibility == 'company';
+
+      allow create: if isVerified() && isValidId(clientId) && isValidClient(incoming()) &&
+        incoming().createdBy == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isActiveUser();
+
+      allow update: if isVerified() && isValidId(clientId) && isValidClient(incoming()) &&
+        incoming().createdBy == existing().createdBy &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isActiveUser() &&
+        (isManager() || existing().createdBy == request.auth.uid) &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'code', 'sector', 'contactName', 'contactEmail', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(clientId) && isAdmin();
+    }
+
+    // =========================================================================
+    // 16. DAILY WORK REPORTS (BILAN JOURNALIER DES TRAVAUX 15H30)
+    // =========================================================================
+    match /dailyWorkReports/{reportId} {
+      allow get: if isVerified() && isValidId(reportId) && isActiveUser() && (
+        resource == null ||
+        existing().userId == request.auth.uid ||
+        isManager()
+      );
+
+      allow list: if isVerified() && (
+        resource.data.userId == request.auth.uid ||
+        (resource.data.workspaceVisibility == 'company' && isManager()) ||
+        isBootstrapAdmin()
+      );
+
+      allow create: if isVerified() && isValidId(reportId) && isValidDailyWorkReport(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        reportId == (request.auth.uid + '_' + incoming().localDate) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isActiveUser();
+
+      allow update: if isVerified() && isValidId(reportId) && isValidDailyWorkReport(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().localDate == existing().localDate &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().userId == request.auth.uid &&
+        isActiveUser() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'userName', 'department', 'achievements', 'tasksWorked', 'clientNames',
+          'blockers', 'nextDayPlan', 'hoursSpent', 'updatedAt'
+        ]);
+
+      allow delete: if isVerified() && isValidId(reportId) && isAdmin();
     }
   }
 }

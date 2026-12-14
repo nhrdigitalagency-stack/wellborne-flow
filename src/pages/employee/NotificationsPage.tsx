@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, BellRing, CheckCheck, ExternalLink } from 'lucide-react';
+import { Bell, BellRing, CheckCheck, ExternalLink, Volume2, VolumeX } from 'lucide-react';
+import { resolveNotificationRoute } from '../../components/notifications/WhatsAppNotificationCenter';
 import { EmptyState, TableSkeleton } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -16,7 +17,7 @@ import { formatTimestampFR } from '../../utils/dateUtils';
 
 export function NotificationsPage() {
   const { emailVerified, tokenReady, profile } = useAuth();
-  const { notifications, unreadCount, dataReady } = useWorkspace();
+  const { notifications, unreadCount, dataReady, soundEnabled, toggleSoundEnabled } = useWorkspace();
   const { showToast } = useToast();
   const navigate = useNavigate();
 
@@ -46,31 +47,7 @@ export function NotificationsPage() {
     if (!notif.readAt) {
       await markNotificationRead(notif.id).catch(() => undefined);
     }
-    if (notif.type === 'unsettled_tasks_21h') {
-      if (profile?.role === 'admin') {
-        navigate('/validations?tab=unsettled');
-      } else {
-        navigate('/mes-taches?reglement=unsettled');
-      }
-      return;
-    }
-    if (notif.type === 'task_first_validated' && profile?.role === 'admin') {
-      navigate('/validations?tab=pending');
-      return;
-    }
-    if (notif.entityType === 'message' || notif.entityId?.startsWith('dm_')) {
-      navigate(notif.entityId ? `/messagerie?channel=${encodeURIComponent(notif.entityId)}` : '/messagerie');
-    } else if (notif.entityType === 'task' && notif.entityId) {
-      navigate(`/taches/${notif.entityId}`);
-    } else if (notif.entityType === 'assignment') {
-      navigate(notif.type === 'work_submitted' || notif.type === 'task_first_validated' ? '/validations' : '/mes-missions');
-    } else if (notif.entityType === 'mission') {
-      navigate(profile?.role === 'employee' ? '/mes-missions' : '/toutes-les-missions');
-    } else if (notif.entityType === 'report') {
-      navigate('/mes-rapports');
-    } else if (notif.entityType === 'account') {
-      navigate('/profil');
-    }
+    navigate(resolveNotificationRoute(notif, profile?.role));
   };
 
   const handleMarkAll = async () => {
@@ -114,11 +91,24 @@ export function NotificationsPage() {
           </h1>
           <p className="text-sm text-[#667085] dark:text-slate-400 mt-0.5">
             {unreadCount} notification{unreadCount > 1 ? 's' : ''} non lue{unreadCount > 1 ? 's' : ''}{' '}
-            · Rappels quotidiens programmés à 20h00 (Africa/Douala)
+            · Bilan 15h30, rappels 20h00 et contrôle 21h00 (Africa/Douala)
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={toggleSoundEnabled}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border bg-white dark:bg-[#111C2E] border-slate-200 dark:border-slate-700 text-[#172D4D] dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
+          >
+            {soundEnabled ? (
+              <Volume2 className="w-3.5 h-3.5 text-[#16A36A]" />
+            ) : (
+              <VolumeX className="w-3.5 h-3.5 text-[#667085]" />
+            )}
+            {soundEnabled ? 'Son pop-up actif' : 'Son pop-up coupé'}
+          </button>
+
           <button
             type="button"
             disabled={pushLoading}

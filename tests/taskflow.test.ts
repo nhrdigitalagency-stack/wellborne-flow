@@ -44,6 +44,11 @@ import {
   setWidgetSpan,
   toggleWidgetVisibility,
 } from '../src/utils/dashboardWidgets';
+import {
+  generateStructuredTaskCode,
+  normalizeClientCode,
+  suggestClientCode,
+} from '../src/services/clients/clientService';
 
 let passed = 0;
 let failed = 0;
@@ -353,7 +358,7 @@ runTest('Invariants de sécurité statiques dans firestore.rules', () => {
   assert.match(rules, /function isValidMessage\(data\)/);
   assert.match(rules, /match \/messages\/\{messageId\}[\s\S]*isValidMessage\(incoming\(\)\)/);
   assert.match(rules, /request\.auth\.uid in resource\.data\.participants/);
-  assert.match(rules, /data\.entityType in \['task', 'mission', 'assignment', 'report', 'account', 'message'\]/);
+  assert.match(rules, /data\.entityType in \['task', 'mission', 'assignment', 'report', 'account', 'message', 'daily_report', 'client'\]/);
   // Vérification du serveur de streaming par morceaux pour les fichiers jusqu'à 1 Go
   const serverSrc = fs.readFileSync(path.resolve(process.cwd(), 'server.ts'), 'utf8');
   assert.match(serverSrc, /1024 \* 1024 \* 1024/);
@@ -1058,6 +1063,114 @@ runTest('Génération des 3 formats d’exportation PDF (complet, synthèse exé
   assert.equal(completeFile, 'wellborne-flow-bilan-2026-12-01-2026-12-31.pdf');
   assert.equal(executiveFile, 'wellborne-flow-bilan-2026-12-01-2026-12-31-synthese-executive.pdf');
   assert.equal(detailedFile, 'wellborne-flow-bilan-2026-12-01-2026-12-31-taches-detaillees.pdf');
+});
+
+// 11. Codification des tâches par client, attribution collaborateur & bilan journalier 15h30
+runTest('Codification structurée des tâches et suggestions de code client', () => {
+  assert.equal(normalizeClientCode(' Société Générale '), 'SOCIETE-GENE');
+  assert.equal(suggestClientCode('MTN Cameroon'), 'MTNCAM');
+  assert.equal(suggestClientCode('Orange'), 'ORANGE');
+
+  const clientTaskCode = generateStructuredTaskCode({
+    clientCode: 'MTN',
+    prefix: 'WB',
+    dateISO: '2026-12-14',
+  });
+  assert.match(clientTaskCode, /^WB-MTN-2612-[A-Z0-9]{4}$/);
+
+  const internalTaskCode = generateStructuredTaskCode({
+    clientCode: null,
+    prefix: 'MS',
+    dateISO: '2026-12-14',
+  });
+  assert.match(internalTaskCode, /^MS-INT-2612-[A-Z0-9]{4}$/);
+});
+
+runTest('Recherche et filtrage combiné par code tâche et par client', () => {
+  const makeTask = (overrides: Partial<Task>): Task => ({
+    id: 't',
+    title: 'Tâche',
+    description: '',
+    ownerId: 'u1',
+    ownerName: 'Alice Ndongo',
+    createdBy: 'u1',
+    creatorName: 'Alice Ndongo',
+    source: 'personal',
+    publicationStatus: 'published',
+    status: 'in_progress',
+    priority: 'normal',
+    category: 'Opérations',
+    startAt: '2026-12-01',
+    plannedDate: '2026-12-14',
+    dueAt: '2026-12-16',
+    progress: 10,
+    progressMode: 'manual',
+    subtaskCount: 0,
+    completedSubtaskCount: 0,
+    deletedAt: null,
+    createdAt: fakeTimestamp('2026-12-14'),
+    updatedAt: fakeTimestamp('2026-12-14'),
+    ...overrides,
+  });
+
+  const mtnTask = makeTask({
+    id: 't_mtn',
+    taskCode: 'WB-MTN-2612-A7K2',
+    clientId: 'c1',
+    clientName: 'MTN Cameroon',
+    clientCode: 'MTN',
+    title: 'Refonte portail partenaire',
+  });
+
+  const internalTask = makeTask({
+    id: 't_int',
+    taskCode: 'WB-INT-2612-P9Q1',
+    title: 'Mise à jour dossier RH',
+  });
+
+  const byCodeSearch = searchWorkspaceItems({
+    query: 'WB-MTN-2612-A7K2',
+    myTasks: [mtnTask, internalTask],
+    publishedTasks: [],
+    managedMissions: [],
+    employeeMissions: [],
+    myAssignments: [],
+    managedAssignments: [],
+    isManagerOrAdmin: false,
+  });
+  assert.equal(byCodeSearch.tasks.length, 1);
+  assert.equal(byCodeSearch.tasks[0].id, 't_mtn');
+
+  const clientFiltered = applyCombinedTaskFilters(
+    [mtnTask, internalTask],
+    { ...DEFAULT_FILTER_STATE, client: 'MTN Cameroon' },
+    { todayISO: '2026-12-14' }
+  );
+  assert.equal(clientFiltered.filteredTasks.length, 1);
+  assert.equal(clientFiltered.filteredTasks[0].id, 't_mtn');
+
+  const internalFiltered = applyCombinedTaskFilters(
+    [mtnTask, internalTask],
+    { ...DEFAULT_FILTER_STATE, client: 'internal' },
+    { todayISO: '2026-12-14' }
+  );
+  assert.equal(internalFiltered.filteredTasks.length, 1);
+  assert.equal(internalFiltered.filteredTasks[0].id, 't_int');
+});
+
+runTest('Vérification statique des nouvelles règles Firestore (clients, bilans 15h30, attribution)', () => {
+  const rulesPath = path.resolve(process.cwd(), 'firestore.rules');
+  const rules = fs.readFileSync(rulesPath, 'utf8');
+
+  assert.match(rules, /match \/clients\/\{clientId\}/);
+  assert.match(rules, /function isValidClient\(data\)/);
+  assert.match(rules, /match \/dailyWorkReports\/\{reportId\}/);
+  assert.match(rules, /function isValidDailyWorkReport\(data\)/);
+  assert.match(rules, /'daily_15h30_checkin'/);
+  assert.match(rules, /'manual_15h30_checkin'/);
+  assert.match(rules, /'task_assigned'/);
+  assert.match(rules, /'daily_checkin_15h30'/);
+  assert.match(rules, /isManager\(\) && exists\(\/databases\/\$\(database\)\/documents\/usersPublic\/\$\(incoming\(\)\.ownerId\)\)/);
 });
 
 console.log(`\nRésultat : ${passed} réussi(s), ${failed} échoué(s)\n`);

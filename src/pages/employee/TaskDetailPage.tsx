@@ -11,6 +11,7 @@ import {
   Send,
   Trash2,
 } from 'lucide-react';
+import { ClientSelectorField } from '../../components/tasks/ClientSelectorField';
 import {
   LabelManagerModal,
   TaskLabelInlineList,
@@ -78,6 +79,10 @@ export function TaskDetailPage() {
   const [editDueAt, setEditDueAt] = useState('');
   const [editPlannedDate, setEditPlannedDate] = useState('');
   const [editPriority, setEditPriority] = useState<TaskPriority>('normal');
+  const [editClientId, setEditClientId] = useState<string | null>(null);
+  const [editClientName, setEditClientName] = useState<string | null>(null);
+  const [editClientCode, setEditClientCode] = useState<string | null>(null);
+  const [editTaskCode, setEditTaskCode] = useState<string>('');
 
   useEffect(() => {
     if (!taskId) {
@@ -95,6 +100,10 @@ export function TaskDetailPage() {
           setEditDueAt(t.dueAt);
           setEditPlannedDate(t.plannedDate);
           setEditPriority(t.priority);
+          setEditClientId(t.clientId || null);
+          setEditClientName(t.clientName || null);
+          setEditClientCode(t.clientCode || null);
+          setEditTaskCode(t.taskCode || '');
         }
         setLoading(false);
       },
@@ -263,9 +272,17 @@ export function TaskDetailPage() {
         dueAt: editDueAt,
         plannedDate: editPlannedDate,
         priority: editPriority,
+        ...(isMissionTask
+          ? {}
+          : {
+              taskCode: editTaskCode.trim() || null,
+              clientId: editClientId,
+              clientName: editClientName,
+              clientCode: editClientCode,
+            }),
       });
       setEditingDates(false);
-      showToast('Planification mise à jour.');
+      showToast('Informations de la tâche mises à jour.');
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Erreur mise à jour', 'error');
     } finally {
@@ -360,6 +377,16 @@ export function TaskDetailPage() {
           </button>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2 text-xs text-[#667085] dark:text-slate-400 mb-1">
+              {task.taskCode && (
+                <>
+                  <span className="font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                    {task.taskCode}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                </>
+              )}
+              <span>{task.clientName || 'Travail interne'}</span>
+              <span aria-hidden="true">·</span>
               <span>{task.category}</span>
               <span aria-hidden="true">·</span>
               <span className="inline-flex items-center gap-1">
@@ -779,6 +806,20 @@ export function TaskDetailPage() {
                   <PriorityLabel priority={task.priority} />
                 </dd>
               </div>
+              {task.taskCode && (
+                <div className="flex items-center justify-between gap-2">
+                  <dt className="text-xs text-[#667085] dark:text-slate-400">Code tâche</dt>
+                  <dd className="text-xs font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                    {task.taskCode}
+                  </dd>
+                </div>
+              )}
+              <div className="flex items-center justify-between gap-2">
+                <dt className="text-xs text-[#667085] dark:text-slate-400">Client</dt>
+                <dd className="text-xs font-semibold text-[#172D4D] dark:text-slate-100">
+                  {task.clientName ? `${task.clientName}${task.clientCode ? ` (${task.clientCode})` : ''}` : 'Travail interne'}
+                </dd>
+              </div>
               <div className="flex items-center justify-between gap-2">
                 <dt className="text-xs text-[#667085] dark:text-slate-400">Responsable</dt>
                 <dd className="text-xs font-semibold text-[#172D4D] dark:text-slate-100">
@@ -878,7 +919,7 @@ export function TaskDetailPage() {
                     onClick={() => setEditingDates(true)}
                     className="w-full py-2 text-xs font-semibold text-[#3578C8] dark:text-blue-400 border border-[#3578C8]/30 dark:border-blue-400/30 rounded-lg hover:bg-[#EAF2FC] dark:hover:bg-[#172A45] cursor-pointer"
                   >
-                    Modifier dates / priorité
+                    Modifier dates / priorité / client
                   </button>
                 ) : (
                   <form onSubmit={handleSaveMetadata} className="space-y-2.5 pt-2">
@@ -922,6 +963,21 @@ export function TaskDetailPage() {
                             ))}
                           </select>
                         </div>
+                        <ClientSelectorField
+                          clientId={editClientId}
+                          clientName={editClientName}
+                          clientCode={editClientCode}
+                          codeValue={editTaskCode}
+                          prefix="WB"
+                          dateISO={editPlannedDate || task.startAt}
+                          disabled={saving}
+                          onClientChange={(next) => {
+                            setEditClientId(next.clientId);
+                            setEditClientName(next.clientName);
+                            setEditClientCode(next.clientCode);
+                          }}
+                          onCodeChange={setEditTaskCode}
+                        />
                       </>
                     )}
                     <div className="flex gap-2">

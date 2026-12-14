@@ -16,6 +16,7 @@ import {
   ArrowRight,
   CalendarClock,
   CheckCircle2,
+  ClipboardEdit,
   LayoutGrid,
   Plus,
   RotateCcw,
@@ -90,13 +91,14 @@ const AUDIT_ACTION_LABELS: Record<string, string> = {
 };
 
 export function EmployeeDashboardPage() {
-  const { profile } = useAuth();
+  const { profile, orgSettings } = useAuth();
   const { isDark } = useTheme();
   const { showToast } = useToast();
   const {
     myTasks,
     myAssignments,
     employeeMissions,
+    myDailyWorkReports,
     auditLogs,
     taskLabelMap,
     unreadCount,
@@ -104,6 +106,10 @@ export function EmployeeDashboardPage() {
   } = useWorkspace();
   const navigate = useNavigate();
   const todayISO = getTodayDoualaISO();
+  const todayReportSubmitted = useMemo(
+    () => myDailyWorkReports.some((r) => r.localDate === todayISO),
+    [myDailyWorkReports, todayISO]
+  );
 
   const uid = profile?.uid || '';
   const [dashboardConfig, setDashboardConfig] = useState<EmployeeDashboardConfig>(() =>
@@ -414,6 +420,12 @@ export function EmployeeDashboardPage() {
                       className="px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 hover:bg-[#F4F6FA]/60 dark:hover:bg-slate-800/50 transition-colors"
                     >
                       <div className="min-w-0 flex-1">
+                        {(task.taskCode || task.clientName) && (
+                          <p className="text-[11px] font-mono-num text-[#3578C8] dark:text-blue-400 truncate mb-0.5">
+                            {task.taskCode || ''}
+                            {task.clientName ? ` · ${task.clientName}` : ''}
+                          </p>
+                        )}
                         <Link
                           to={`/taches/${task.id}`}
                           className="text-sm font-semibold text-[#172D4D] dark:text-slate-100 hover:text-[#3578C8] dark:hover:text-blue-400 block truncate"
@@ -670,6 +682,32 @@ export function EmployeeDashboardPage() {
           </Link>
         </div>
       </div>
+
+      {/* Bandeau bilan journalier 15h30 tant que le bilan du jour n'est pas enregistré */}
+      {!todayReportSubmitted && (
+        <div className="px-4 py-3.5 bg-white dark:bg-[#111C2E] border border-[#3578C8]/30 dark:border-blue-500/30 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#EAF2FC] dark:bg-[#172A45] text-[#3578C8] dark:text-blue-400 flex items-center justify-center shrink-0">
+              <ClipboardEdit className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#172D4D] dark:text-slate-100">
+                Bilan journalier des travaux ({orgSettings.dailyCheckinTime || '15:30'})
+              </p>
+              <p className="text-xs text-[#667085] dark:text-slate-400">
+                Renseignez ce que vous avez accompli concrètement aujourd’hui et les clients concernés.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/bilan-journalier"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] rounded-lg whitespace-nowrap shrink-0"
+          >
+            Faire mon bilan du jour
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      )}
 
       {/* Bandeau discret en mode réorganisation directe */}
       {editMode && (

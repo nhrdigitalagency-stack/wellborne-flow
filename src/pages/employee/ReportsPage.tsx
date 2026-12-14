@@ -243,6 +243,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         );
       })
       .map((t) => ({
+        taskCode: t.taskCode || null,
+        clientName: t.clientName || null,
         title: t.title,
         ownerName: t.ownerName,
         status: t.status,
@@ -336,6 +338,8 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
         );
       })
       .map((t) => ({
+        taskCode: t.taskCode || null,
+        clientName: t.clientName || null,
         title: t.title,
         ownerName: t.ownerName,
         category: t.category || '',
@@ -344,6 +348,7 @@ export function ReportsPage({ allowCollective = false }: { allowCollective?: boo
           .filter((name): name is string => Boolean(name)),
         priority: t.priority,
         status: t.status,
+        paymentStatus: t.paymentStatus ?? null,
         plannedDate: t.plannedDate || null,
         dueAt: t.dueAt,
         progress: t.progress,

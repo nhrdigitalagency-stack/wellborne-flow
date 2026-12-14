@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { subscribeAuditLogs } from '../services/audit/auditService';
 import { subscribeTeamDirectory } from '../services/auth/authService';
+import { subscribeChatMessages } from '../services/chat/chatService';
+import { subscribeClients } from '../services/clients/clientService';
 import {
   subscribeEmployeeMissions,
   subscribeManagedAssignments,
@@ -8,9 +10,15 @@ import {
   subscribeMyAssignments,
 } from '../services/missions/missionService';
 import {
+  playNotificationChime,
+  runDailyCheckin15h30NotificationCycle,
   runUnsettledTasks21hNotificationCycle,
   subscribeUserNotifications,
 } from '../services/notifications/notificationService';
+import {
+  subscribeCompanyDailyWorkReports,
+  subscribeMyDailyWorkReports,
+} from '../services/reports/dailyWorkReportService';
 import { subscribeSavedReports } from '../services/reports/reportService';
 import { subscribeTaskLabels } from '../services/tasks/labelService';
 import { subscribeMyTasks, subscribePublishedTasks } from '../services/tasks/taskService';
@@ -18,8 +26,11 @@ import type {
   ActivityReport,
   AppNotification,
   AuditLog,
+  ClientRecord,
+  DailyWorkReport,
   Mission,
   MissionAssignment,
+  NotificationType,
   Task,
   TaskLabel,
   UserPublic,
@@ -27,11 +38,26 @@ import type {
 import { getCurrentTimeDouala, getTodayDoualaISO, isAfterOrEqualLocalTime } from '../utils/dateUtils';
 import { useAuth } from './AuthContext';
 
+export interface LiveScreenPopup {
+  id: string;
+  kind: 'notification' | 'chat';
+  notificationId?: string;
+  notificationType?: NotificationType;
+  entityType?: AppNotification['entityType'];
+  entityId?: string;
+  title: string;
+  message: string;
+  timeLabel: string;
+  targetRoute?: string;
+}
+
 interface WorkspaceContextValue {
   myTasks: Task[];
   publishedTasks: Task[];
   taskLabels: TaskLabel[];
   taskLabelMap: Map<string, TaskLabel>;
+  clients: ClientRecord[];
+  clientMap: Map<string, ClientRecord>;
   teamDirectory: UserPublic[];
   myAssignments: MissionAssignment[];
   managedAssignments: MissionAssignment[];
@@ -39,6 +65,8 @@ interface WorkspaceContextValue {
   employeeMissions: Mission[];
   notifications: AppNotification[];
   unreadCount: number;
+  myDailyWorkReports: DailyWorkReport[];
+  companyDailyWorkReports: DailyWorkReport[];
   auditLogs: AuditLog[];
   savedReports: ActivityReport[];
   dataReady: boolean;
@@ -46,9 +74,14 @@ interface WorkspaceContextValue {
   retrySync: () => Promise<void>;
   globalSearchQuery: string;
   setGlobalSearchQuery: (query: string) => void;
+  livePopups: LiveScreenPopup[];
+  dismissLivePopup: (id: string) => void;
+  soundEnabled: boolean;
+  toggleSoundEnabled: () => void;
 }
 
 const WorkspaceContext = createContext<WorkspaceContextValue | undefined>(undefined);
+const SOUND_PREF_KEY = 'wellborne_notif_sound_enabled';
 
 function isPermissionDeniedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
@@ -56,6 +89,18 @@ function isPermissionDeniedError(error: unknown): boolean {
   if (code === 'permission-denied') return true;
   const message = (error as { message?: unknown }).message;
   return typeof message === 'string' && message.toLowerCase().includes('permission');
+}
+
+function formatPopupClock(): string {
+  try {
+    return new Intl.DateTimeFormat('fr-FR', {
+      timeZone: 'Africa/Douala',
+      hour: '2-digit',
+      minute: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toTimeString().slice(0, 5);
+  }
 }
 
 export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
@@ -72,12 +117,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [myTasks, setMyTasks] = useState<Task[]>([]);
   const [publishedTasks, setPublishedTasks] = useState<Task[]>([]);
   const [taskLabels, setTaskLabels] = useState<TaskLabel[]>([]);
+  const [clients, setClients] = useState<ClientRecord[]>([]);
   const [teamDirectory, setTeamDirectory] = useState<UserPublic[]>([]);
   const [myAssignments, setMyAssignments] = useState<MissionAssignment[]>([]);
   const [managedAssignments, setManagedAssignments] = useState<MissionAssignment[]>([]);
   const [managedMissions, setManagedMissions] = useState<Mission[]>([]);
   const [employeeMissions, setEmployeeMissions] = useState<Mission[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [myDailyWorkReports, setMyDailyWorkReports] = useState<DailyWorkReport[]>([]);
+  const [companyDailyWorkReports, setCompanyDailyWorkReports] = useState<DailyWorkReport[]>([]);
+  const [dailyReportsLoaded, setDailyReportsLoaded] = useState(false);
   const [auditLogs, setAuditLogs] = useState<AuditLog[]>([]);
   const [savedReports, setSavedReports] = useState<ActivityReport[]>([]);
   const [dataReady, setDataReady] = useState(false);
@@ -85,7 +134,20 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
   const [syncEpoch, setSyncEpoch] = useState(0);
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
 
+  const [livePopups, setLivePopups] = useState<LiveScreenPopup[]>([]);
+  const [soundEnabled, setSoundEnabled] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true;
+    return localStorage.getItem(SOUND_PREF_KEY) !== 'false';
+  });
+
+  const soundEnabledRef = useRef(soundEnabled);
+  soundEnabledRef.current = soundEnabled;
+
   const tokenRecoveryAttemptedRef = useRef(false);
+  const notifsInitializedRef = useRef(false);
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const chatInitializedRef = useRef(false);
+  const seenChatIdsRef = useRef<Set<string>>(new Set());
 
   const isAuthorizedActive = Boolean(
     firebaseUser &&
@@ -99,8 +161,37 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     profile && (profile.role === 'manager' || profile.role === 'admin')
   );
 
+  const toggleSoundEnabled = useCallback(() => {
+    setSoundEnabled((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem(SOUND_PREF_KEY, next ? 'true' : 'false');
+      }
+      return next;
+    });
+  }, []);
+
+  const dismissLivePopup = useCallback((id: string) => {
+    setLivePopups((prev) => prev.filter((p) => p.id !== id));
+  }, []);
+
+  const pushLivePopup = useCallback((popup: LiveScreenPopup) => {
+    setLivePopups((prev) => {
+      if (prev.some((p) => p.id === popup.id)) return prev;
+      return [popup, ...prev].slice(0, 4);
+    });
+    if (soundEnabledRef.current) {
+      playNotificationChime();
+    }
+  }, []);
+
   useEffect(() => {
     tokenRecoveryAttemptedRef.current = false;
+    notifsInitializedRef.current = false;
+    seenNotifIdsRef.current = new Set();
+    chatInitializedRef.current = false;
+    seenChatIdsRef.current = new Set();
+    setLivePopups([]);
   }, [profile?.uid]);
 
   const retrySync = useCallback(async () => {
@@ -120,12 +211,16 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       setMyTasks([]);
       setPublishedTasks([]);
       setTaskLabels([]);
+      setClients([]);
       setTeamDirectory([]);
       setMyAssignments([]);
       setManagedAssignments([]);
       setManagedMissions([]);
       setEmployeeMissions([]);
       setNotifications([]);
+      setMyDailyWorkReports([]);
+      setCompanyDailyWorkReports([]);
+      setDailyReportsLoaded(false);
       setAuditLogs([]);
       setSavedReports([]);
       setGlobalSearchQuery('');
@@ -145,7 +240,6 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     const handleListenerError = (source: string) => (error: unknown) => {
       if (!active) return;
 
-      // Auto-réparation : si le jeton JWT vient tout juste d'être vérifié, forcer un renouvellement une fois
       if (isPermissionDeniedError(error) && firebaseUser && !tokenRecoveryAttemptedRef.current) {
         tokenRecoveryAttemptedRef.current = true;
         firebaseUser
@@ -171,11 +265,9 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           'Certaines données n’ont pas pu être synchronisées avec Firestore. Vérifiez votre connexion ou cliquez sur « Réessayer ».'
         );
       }
-      // Ne JAMAIS bloquer l'interface sur un écran de chargement infini
       setDataReady(true);
     };
 
-    // Filet de sécurité anti-chargement infini (4s max avant d'afficher l'interface)
     const readyTimeout = window.setTimeout(() => {
       if (active) setDataReady(true);
     }, 4000);
@@ -211,6 +303,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       )
     );
     unsubs.push(
+      subscribeClients(
+        (items) => {
+          if (active) setClients(items);
+        },
+        handleListenerError('clients')
+      )
+    );
+    unsubs.push(
       subscribeTeamDirectory(
         (items) => {
           if (active) setTeamDirectory(items);
@@ -240,9 +340,89 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       subscribeUserNotifications(
         uid,
         (items) => {
-          if (active) setNotifications(items);
+          if (!active) return;
+          setNotifications(items);
+
+          if (!notifsInitializedRef.current) {
+            items.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            notifsInitializedRef.current = true;
+            return;
+          }
+
+          const freshUnread = items.filter(
+            (n) => !n.readAt && !seenNotifIdsRef.current.has(n.id)
+          );
+          items.forEach((n) => seenNotifIdsRef.current.add(n.id));
+
+          // Afficher à l'écran les notifications nouvellement reçues (style WhatsApp)
+          freshUnread
+            .slice(0, 3)
+            .reverse()
+            .forEach((n) => {
+              pushLivePopup({
+                id: `notif_${n.id}`,
+                kind: 'notification',
+                notificationId: n.id,
+                notificationType: n.type,
+                entityType: n.entityType,
+                entityId: n.entityId,
+                title: n.title,
+                message: n.message,
+                timeLabel: formatPopupClock(),
+              });
+            });
         },
         handleListenerError('notifications')
+      )
+    );
+    // Surveiller le canal général pour afficher les nouveaux messages en direct façon WhatsApp
+    unsubs.push(
+      subscribeChatMessages(
+        'general',
+        uid,
+        (messages) => {
+          if (!active) return;
+          if (!chatInitializedRef.current) {
+            messages.forEach((m) => seenChatIdsRef.current.add(m.id));
+            chatInitializedRef.current = true;
+            return;
+          }
+
+          const freshMessages = messages.filter(
+            (m) => m.senderId !== uid && !seenChatIdsRef.current.has(m.id)
+          );
+          messages.forEach((m) => seenChatIdsRef.current.add(m.id));
+
+          if (
+            typeof window !== 'undefined' &&
+            window.location.pathname.startsWith('/messagerie')
+          ) {
+            return;
+          }
+
+          freshMessages.slice(-2).forEach((m) => {
+            pushLivePopup({
+              id: `chat_${m.id}`,
+              kind: 'chat',
+              title: `${m.senderName} — Canal général`,
+              message: m.content || `${m.attachments.length} fichier(s) joint(s)`,
+              timeLabel: formatPopupClock(),
+              targetRoute: '/messagerie',
+            });
+          });
+        },
+        handleListenerError('generalChatPopups')
+      )
+    );
+    unsubs.push(
+      subscribeMyDailyWorkReports(
+        uid,
+        (items) => {
+          if (!active) return;
+          setMyDailyWorkReports(items);
+          setDailyReportsLoaded(true);
+        },
+        handleListenerError('myDailyWorkReports')
       )
     );
     unsubs.push(
@@ -289,6 +469,14 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           handleListenerError('managedMissions')
         )
       );
+      unsubs.push(
+        subscribeCompanyDailyWorkReports(
+          (items) => {
+            if (active) setCompanyDailyWorkReports(items);
+          },
+          handleListenerError('companyDailyWorkReports')
+        )
+      );
     }
 
     return () => {
@@ -304,6 +492,64 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     isBootstrapAdmin,
     isManagerOrAdmin,
     syncEpoch,
+    pushLivePopup,
+  ]);
+
+  // Déclencheur automatique du rappel quotidien de 15h30 (Africa/Douala)
+  // pour inviter chaque collaborateur à renseigner son bilan concret des travaux
+  const lastCheckinDayDoualaRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthorizedActive || !profile || !dataReady || !dailyReportsLoaded) return;
+
+    const checkAndRun15h30Checkin = async () => {
+      const todayISO = getTodayDoualaISO();
+      const currentHHmm = getCurrentTimeDouala();
+      const targetHHmm = orgSettings?.dailyCheckinTime || '15:30';
+
+      if (!isAfterOrEqualLocalTime(currentHHmm, targetHHmm)) {
+        return;
+      }
+
+      if (lastCheckinDayDoualaRef.current === todayISO) {
+        return;
+      }
+
+      const reportsSource =
+        profile.role === 'admin' || isBootstrapAdmin
+          ? companyDailyWorkReports
+          : myDailyWorkReports;
+      const submittedIds = new Set(
+        reportsSource.filter((r) => r.localDate === todayISO).map((r) => r.userId)
+      );
+
+      lastCheckinDayDoualaRef.current = todayISO;
+      try {
+        await runDailyCheckin15h30NotificationCycle({
+          directoryUsers: teamDirectory,
+          submittedUserIdsToday: submittedIds,
+          actorUid: profile.uid,
+          isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+          isManual: false,
+        });
+      } catch {
+        // Idempotence protégée par reminderDeliveries
+      }
+    };
+
+    void checkAndRun15h30Checkin();
+    const interval = window.setInterval(() => void checkAndRun15h30Checkin(), 60000);
+    return () => window.clearInterval(interval);
+  }, [
+    isAuthorizedActive,
+    profile,
+    dataReady,
+    dailyReportsLoaded,
+    orgSettings?.dailyCheckinTime,
+    isBootstrapAdmin,
+    teamDirectory,
+    myDailyWorkReports,
+    companyDailyWorkReports,
   ]);
 
   // Déclencheur automatique de la notification quotidienne de 21h00 (Africa/Douala)
@@ -373,12 +619,19 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     [taskLabels]
   );
 
+  const clientMap = useMemo(
+    () => new Map(clients.map((c) => [c.id, c])),
+    [clients]
+  );
+
   const value = useMemo(
     () => ({
       myTasks,
       publishedTasks,
       taskLabels,
       taskLabelMap,
+      clients,
+      clientMap,
       teamDirectory,
       myAssignments,
       managedAssignments,
@@ -386,6 +639,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       employeeMissions,
       notifications,
       unreadCount,
+      myDailyWorkReports,
+      companyDailyWorkReports,
       auditLogs,
       savedReports,
       dataReady,
@@ -393,12 +648,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       retrySync,
       globalSearchQuery,
       setGlobalSearchQuery,
+      livePopups,
+      dismissLivePopup,
+      soundEnabled,
+      toggleSoundEnabled,
     }),
     [
       myTasks,
       publishedTasks,
       taskLabels,
       taskLabelMap,
+      clients,
+      clientMap,
       teamDirectory,
       myAssignments,
       managedAssignments,
@@ -406,12 +667,18 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       employeeMissions,
       notifications,
       unreadCount,
+      myDailyWorkReports,
+      companyDailyWorkReports,
       auditLogs,
       savedReports,
       dataReady,
       syncError,
       retrySync,
       globalSearchQuery,
+      livePopups,
+      dismissLivePopup,
+      soundEnabled,
+      toggleSoundEnabled,
     ]
   );
 

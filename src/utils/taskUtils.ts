@@ -310,6 +310,8 @@ export interface ReportEmployeeBreakdownRow {
 }
 
 export interface ReportCsvTaskRow {
+  taskCode?: string | null;
+  clientName?: string | null;
   title: string;
   ownerName: string;
   category: string;
@@ -444,6 +446,8 @@ export function buildReportCsvContent(
       'Échéance',
       'En retard',
       'Progression (%)',
+      'Code tâche',
+      'Client',
     ]);
     for (const task of tasks) {
       rows.push([
@@ -458,6 +462,8 @@ export function buildReportCsvContent(
         formatDateFR(task.dueAt),
         task.overdue ? 'Oui' : 'Non',
         task.progress,
+        task.taskCode || '',
+        task.clientName || 'Interne',
       ]);
     }
     return {
@@ -581,6 +587,8 @@ export function buildReportCsvContent(
       'Échéance',
       'En retard',
       'Progression (%)',
+      'Code tâche',
+      'Client',
     ]);
     for (const task of tasks) {
       rows.push([
@@ -595,6 +603,8 @@ export function buildReportCsvContent(
         formatDateFR(task.dueAt),
         task.overdue ? 'Oui' : 'Non',
         task.progress,
+        task.taskCode || '',
+        task.clientName || 'Interne',
       ]);
     }
   }
@@ -667,6 +677,8 @@ export function exportReportToCSV(
 }
 
 export interface ReportPdfKeyTask {
+  taskCode?: string | null;
+  clientName?: string | null;
   title: string;
   ownerName: string;
   status: TaskStatus;
@@ -977,9 +989,12 @@ export function exportReportToPDF(
 
       autoTable(doc, {
         startY: nextY + 4,
-        head: [['Tâche', 'Responsable', 'Priorité', 'Statut', 'Règlement', 'Échéance', 'Prog.']],
+        head: [['Code / Client', 'Tâche', 'Responsable', 'Priorité', 'Statut', 'Règlement', 'Échéance', 'Prog.']],
         body: tasksList.map((t) => [
-          t.title.length > 38 ? `${t.title.slice(0, 35)}…` : t.title,
+          t.taskCode
+            ? `${t.taskCode}${t.clientName ? `\n${t.clientName}` : ''}`
+            : t.clientName || 'Interne',
+          t.title.length > 34 ? `${t.title.slice(0, 31)}…` : t.title,
           t.ownerName,
           PRIORITY_LABELS[t.priority] || t.priority,
           t.overdue ? `${STATUS_LABELS[t.status] || t.status} (Retard)` : STATUS_LABELS[t.status] || t.status,
@@ -988,11 +1003,11 @@ export function exportReportToPDF(
           `${t.progress} %`,
         ]),
         theme: 'striped',
-        headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 8.5 },
-        bodyStyles: { fontSize: 7.8, textColor: [23, 45, 77] },
+        headStyles: { fillColor: [23, 45, 77], textColor: 255, fontSize: 8.2 },
+        bodyStyles: { fontSize: 7.5, textColor: [23, 45, 77] },
         columnStyles: {
-          5: { halign: 'right' },
-          6: { halign: 'right', fontStyle: 'bold' },
+          6: { halign: 'right' },
+          7: { halign: 'right', fontStyle: 'bold' },
         },
         margin: { left: 14, right: 14, bottom: 20 },
       });

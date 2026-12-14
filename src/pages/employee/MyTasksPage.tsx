@@ -30,6 +30,7 @@ const PAGE_SIZE = 12;
 export function MyTasksPage() {
   const {
     myTasks,
+    clients,
     taskLabels,
     taskLabelMap,
     teamDirectory,
@@ -42,6 +43,7 @@ export function MyTasksPage() {
   const initialPriority = searchParams.get('priorite') || 'all';
   const initialPayment = searchParams.get('reglement') || 'all';
   const initialDepartment = searchParams.get('departement') || 'all';
+  const initialClient = searchParams.get('client') || 'all';
   const initialLabel = searchParams.get('etiquette') || 'all';
 
   const [viewMode, setViewMode] = useState<ViewMode>('table');
@@ -51,6 +53,7 @@ export function MyTasksPage() {
     priority: initialPriority,
     payment: initialPayment,
     department: initialDepartment,
+    client: initialClient,
     selectedLabelIds: initialLabel !== 'all' ? [initialLabel] : [],
   }));
   const [sortBy, setSortBy] = useState<'dueAt' | 'updatedAt' | 'priority'>('dueAt');
@@ -201,6 +204,7 @@ export function MyTasksPage() {
         onChange={handleFilterChange}
         onReset={handleResetFilters}
         availableDepartments={availableDepartments}
+        clients={clients}
         taskLabels={taskLabels}
         taskLabelMap={taskLabelMap}
         counts={counts}
@@ -252,6 +256,20 @@ export function MyTasksPage() {
                       className="hover:bg-[#F4F6FA]/60 dark:hover:bg-slate-800/40 transition-colors"
                     >
                       <td className="py-3.5 px-4 max-w-xs">
+                        {(task.taskCode || task.clientName) && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] mb-0.5">
+                            {task.taskCode && (
+                              <span className="font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                                {task.taskCode}
+                              </span>
+                            )}
+                            {task.clientName && (
+                              <span className="font-semibold text-[#172D4D] dark:text-slate-200 truncate">
+                                · {task.clientName}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <Link
                           to={`/taches/${task.id}`}
                           className="font-semibold text-[#172D4D] dark:text-slate-100 hover:text-[#3578C8] dark:hover:text-blue-400 block truncate"
@@ -364,7 +382,23 @@ export function MyTasksPage() {
                 className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-5 hover:border-[#3578C8] dark:hover:border-blue-400 transition-colors flex flex-col justify-between gap-4"
               >
                 <div>
-                  <div className="flex items-center gap-2 text-xs text-[#667085] dark:text-slate-400 mb-1.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-[#667085] dark:text-slate-400 mb-1.5">
+                    {task.taskCode && (
+                      <>
+                        <span className="font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                          {task.taskCode}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                      </>
+                    )}
+                    {task.clientName && (
+                      <>
+                        <span className="font-semibold text-[#172D4D] dark:text-slate-200">
+                          {task.clientName}
+                        </span>
+                        <span aria-hidden="true">·</span>
+                      </>
+                    )}
                     <span>{task.category}</span>
                     <span aria-hidden="true">·</span>
                     <span>{task.publicationStatus === 'draft' ? 'Brouillon' : 'Publiée'}</span>
@@ -449,6 +483,12 @@ export function MyTasksPage() {
                           to={`/taches/${task.id}`}
                           className="block p-3 rounded-lg bg-[#F4F6FA] dark:bg-[#0F172A] hover:bg-[#EAF2FC] dark:hover:bg-[#172A45] transition-colors space-y-2"
                         >
+                          {(task.taskCode || task.clientName) && (
+                            <p className="text-[11px] font-mono-num text-[#3578C8] dark:text-blue-400 truncate">
+                              {task.taskCode || ''}
+                              {task.clientName ? ` · ${task.clientName}` : ''}
+                            </p>
+                          )}
                           <p className="text-xs font-semibold text-[#172D4D] dark:text-slate-100 line-clamp-2">
                             {task.title}
                           </p>

@@ -5,18 +5,23 @@ import { useToast } from '../../context/ToastContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { updateOrganizationSettings } from '../../services/auth/authService';
 import {
+  runDailyCheckin15h30NotificationCycle,
   runManualDailyReminders,
   runUnsettledTasks21hNotificationCycle,
 } from '../../services/notifications/notificationService';
+import { getTodayDoualaISO } from '../../utils/dateUtils';
 
 export function AdminSettingsPage() {
   const { profile, orgSettings, isBootstrapAdmin } = useAuth();
-  const { publishedTasks, myTasks, teamDirectory } = useWorkspace();
+  const { publishedTasks, myTasks, teamDirectory, companyDailyWorkReports } = useWorkspace();
   const { showToast } = useToast();
 
   const [companyName, setCompanyName] = useState(orgSettings.companyName);
   const [timezone, setTimezone] = useState(orgSettings.timezone);
   const [reminderTime, setReminderTime] = useState(orgSettings.reminderTime);
+  const [dailyCheckinTime, setDailyCheckinTime] = useState(
+    orgSettings.dailyCheckinTime || '15:30'
+  );
   const [unsettledReminderTime, setUnsettledReminderTime] = useState(
     orgSettings.unsettledReminderTime || '21:00'
   );
@@ -32,12 +37,14 @@ export function AdminSettingsPage() {
   const [weeklyReportTime, setWeeklyReportTime] = useState(orgSettings.weeklyReportTime);
   const [saving, setSaving] = useState(false);
   const [runningReminder, setRunningReminder] = useState(false);
+  const [runningCheckinReminder, setRunningCheckinReminder] = useState(false);
   const [runningUnsettledReminder, setRunningUnsettledReminder] = useState(false);
 
   useEffect(() => {
     setCompanyName(orgSettings.companyName);
     setTimezone(orgSettings.timezone);
     setReminderTime(orgSettings.reminderTime);
+    setDailyCheckinTime(orgSettings.dailyCheckinTime || '15:30');
     setUnsettledReminderTime(orgSettings.unsettledReminderTime || '21:00');
     setRequireAdminActivation(orgSettings.requireAdminActivation);
     setRequirePersonalTaskApproval(orgSettings.requirePersonalTaskApproval);
@@ -54,6 +61,7 @@ export function AdminSettingsPage() {
         companyName,
         timezone,
         reminderTime,
+        dailyCheckinTime,
         unsettledReminderTime,
         requireAdminActivation,
         requirePersonalTaskApproval,
@@ -118,6 +126,35 @@ export function AdminSettingsPage() {
     }
   };
 
+  const handleRunCheckinReminders = async () => {
+    if (!profile) return;
+    setRunningCheckinReminder(true);
+    try {
+      const todayISO = getTodayDoualaISO();
+      const submittedIds = new Set(
+        companyDailyWorkReports.filter((r) => r.localDate === todayISO).map((r) => r.userId)
+      );
+      const res = await runDailyCheckin15h30NotificationCycle({
+        directoryUsers: teamDirectory,
+        submittedUserIdsToday: submittedIds,
+        actorUid: profile.uid,
+        isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+        isManual: true,
+      });
+      showToast(
+        `Notification 15h30 envoyée : ${res.sentRecipients} collaborateur(s) notifié(s).`,
+        'info'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur d’envoi du rappel 15h30',
+        'error'
+      );
+    } finally {
+      setRunningCheckinReminder(false);
+    }
+  };
+
   return (
     <div className="max-w-3xl space-y-6">
       <div>
@@ -162,10 +199,22 @@ export function AdminSettingsPage() {
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-2 border-t border-slate-100 dark:border-slate-800">
+          <div>
+            <label htmlFor="org-checkin-rem" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
+              Bilan journalier (15h30)
+            </label>
+            <input
+              id="org-checkin-rem"
+              type="time"
+              value={dailyCheckinTime}
+              onChange={(e) => setDailyCheckinTime(e.target.value)}
+              className="w-full px-3 py-2 text-sm bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg font-mono-num text-[#172D4D] dark:text-slate-100"
+            />
+          </div>
           <div>
             <label htmlFor="org-rem" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
-              Rappel quotidien général
+              Rappel échéances (20h00)
             </label>
             <input
               id="org-rem"
@@ -177,7 +226,7 @@ export function AdminSettingsPage() {
           </div>
           <div>
             <label htmlFor="org-unsettled-rem" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
-              Rappel tâches non soldées (21h00)
+              Rappel non soldées (21h00)
             </label>
             <input
               id="org-unsettled-rem"
@@ -253,6 +302,30 @@ export function AdminSettingsPage() {
           </button>
         </div>
       </form>
+
+      {/* Rappel quotidien 15h30 : Bilan concret des travaux du jour */}
+      <section className="bg-white dark:bg-[#111C2E] border-2 border-emerald-200 dark:border-emerald-900/60 rounded-lg p-6 space-y-3">
+        <div className="flex items-center gap-2">
+          <BellRing className="w-4 h-4 text-[#16A36A]" />
+          <h2 className="text-sm font-bold text-[#172D4D] dark:text-slate-100">
+            Rappel quotidien du bilan des travaux (15h30 Africa/Douala)
+          </h2>
+        </div>
+        <p className="text-xs text-[#667085] dark:text-slate-400 leading-relaxed">
+          Chaque jour à <strong>{dailyCheckinTime}</strong> (fuseau <code className="font-mono-num">{timezone}</code>),
+          chaque collaborateur actif reçoit une notification à l’écran façon messagerie instantanée l’invitant à
+          renseigner concrètement ce qu’il a accompli durant la journée dans <strong>Bilan 15h30</strong>.
+        </p>
+        <button
+          type="button"
+          disabled={runningCheckinReminder}
+          onClick={handleRunCheckinReminders}
+          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 border border-emerald-300 dark:border-emerald-700 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-950/70 cursor-pointer disabled:opacity-50"
+        >
+          {runningCheckinReminder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+          Tester la notification 15h30 (Bilan journalier)
+        </button>
+      </section>
 
       {/* Rappel quotidien 21h00 : tâches non soldées de la journée */}
       <section className="bg-white dark:bg-[#111C2E] border-2 border-amber-200 dark:border-amber-900/60 rounded-lg p-6 space-y-3">

@@ -462,3 +462,142 @@ export async function runUnsettledTasks21hNotificationCycle(params: {
 
   return { sentRecipients, notifiedTasksCount, skippedDuplicates };
 }
+
+/**
+ * Joue une courte tonalité discrète inspirée des notifications de messagerie instantanée.
+ */
+export function playNotificationChime(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+
+    const ctx = new AudioCtx();
+    if (ctx.state === 'suspended') {
+      void ctx.resume().catch(() => undefined);
+    }
+
+    const now = ctx.currentTime;
+    const playTone = (freq: number, startOffset: number, duration: number) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now + startOffset);
+      gain.gain.setValueAtTime(0.0001, now + startOffset);
+      gain.gain.exponentialRampToValueAtTime(0.08, now + startOffset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + startOffset + duration);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + startOffset);
+      osc.stop(now + startOffset + duration);
+    };
+
+    playTone(587.33, 0, 0.14); // Ré 5
+    playTone(880.0, 0.11, 0.22); // La 5
+
+    window.setTimeout(() => {
+      void ctx.close().catch(() => undefined);
+    }, 600);
+  } catch {
+    // Audio non disponible ou bloqué par la politique du navigateur
+  }
+}
+
+/**
+ * Rappel quotidien de 15h30 (Africa/Douala) invitant chaque collaborateur à renseigner
+ * son bilan journalier concret des travaux (« Ce que j'ai fait aujourd'hui »).
+ * - Idempotence stricte via `reminderDeliveries/d1530_{uid}_{todayISO}`.
+ */
+export async function runDailyCheckin15h30NotificationCycle(params: {
+  directoryUsers: UserPublic[];
+  submittedUserIdsToday: Set<string>;
+  actorUid: string;
+  isAdminActor: boolean;
+  isManual?: boolean;
+}): Promise<{ sentRecipients: number; skippedDuplicates: number; alreadySubmittedCount: number }> {
+  const { directoryUsers, submittedUserIdsToday, actorUid, isAdminActor, isManual = false } = params;
+  const todayISO = getTodayDoualaISO();
+
+  const targets: UserPublic[] = isAdminActor
+    ? directoryUsers.filter((u) => u.accountStatus === 'active')
+    : directoryUsers.filter((u) => u.uid === actorUid && u.accountStatus === 'active');
+
+  if (targets.length === 0 && !isAdminActor) {
+    // Repli si l'annuaire n'a pas encore chargé le profil courant
+    targets.push({
+      uid: actorUid,
+      firstName: 'Collaborateur',
+      lastName: '',
+      role: 'employee',
+      accountStatus: 'active',
+      workspaceVisibility: 'company',
+      updatedAt: null as unknown as UserPublic['updatedAt'],
+    });
+  }
+
+  let sentRecipients = 0;
+  let skippedDuplicates = 0;
+  let alreadySubmittedCount = 0;
+  const reminderType = isManual && isAdminActor ? 'manual_15h30_checkin' : 'daily_15h30_checkin';
+
+  for (const user of targets) {
+    if (!isManual && submittedUserIdsToday.has(user.uid)) {
+      alreadySubmittedCount += 1;
+      continue;
+    }
+
+    const baseId = isManual ? `d1530m_${user.uid}_${todayISO}_${Date.now()}` : `d1530_${user.uid}_${todayISO}`;
+    const deliveryId = baseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+
+    if (!isManual) {
+      try {
+        const snap = await getDoc(doc(db, 'reminderDeliveries', deliveryId));
+        if (snap.exists()) {
+          skippedDuplicates += 1;
+          continue;
+        }
+      } catch {
+        // Ignorer une erreur transitoire
+      }
+    }
+
+    const title = `Bilan journalier 15h30 — Renseignez vos travaux du jour`;
+    const body =
+      `Bonjour ${user.firstName || 'Collaborateur'}, il est 15h30 ! ` +
+      `Prenez un instant pour enregistrer votre bilan journalier sur WELLBORNE FLOW : ` +
+      `indiquez concrètement ce que vous avez accompli aujourd’hui, les clients concernés et vos prochains points.`;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'reminderDeliveries', deliveryId), {
+      userId: user.uid,
+      taskId: `checkin_${todayISO}`,
+      localDate: todayISO,
+      reminderType,
+      sentAt: serverTimestamp(),
+    });
+    batch.set(doc(collection(db, 'notifications')), {
+      recipientId: user.uid,
+      type: 'daily_checkin_15h30',
+      title: sanitizeText(title, 200),
+      message: sanitizeText(body, 2000),
+      entityType: 'daily_report',
+      entityId: `${user.uid}_${todayISO}`,
+      readAt: null,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      sentRecipients += 1;
+      if (user.uid === actorUid) {
+        await showSystemBrowserNotification(title, body, `d1530_${todayISO}`);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
+    }
+  }
+
+  return { sentRecipients, skippedDuplicates, alreadySubmittedCount };
+}

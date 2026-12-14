@@ -34,6 +34,9 @@ export function AllMissionsPage() {
       const assigns = assignmentsByMission.get(m.id) || [];
       const assigneeNames = assigns.map((a) => a.employeeName).join(' ');
       return matchesKeywords(globalSearchQuery, [
+        m.missionCode,
+        m.clientName,
+        m.clientCode,
         m.title,
         m.description,
         m.objectives,
@@ -136,6 +139,22 @@ export function AllMissionsPage() {
                 >
                   <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#667085] dark:text-slate-400 mb-1">
+                      {mission.missionCode && (
+                        <>
+                          <span className="font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                            {mission.missionCode}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      {mission.clientName && (
+                        <>
+                          <span className="font-semibold text-[#172D4D] dark:text-slate-200">
+                            {mission.clientName}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <PriorityLabel priority={mission.priority} />
                       <span aria-hidden="true">·</span>
                       <span>{mission.category}</span>

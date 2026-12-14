@@ -34,6 +34,7 @@ export function SharedWorkspacePage({
   const { profile } = useAuth();
   const {
     publishedTasks,
+    clients,
     taskLabels,
     taskLabelMap,
     teamDirectory,
@@ -107,6 +108,7 @@ export function SharedWorkspacePage({
         onChange={setFilters}
         onReset={() => setFilters(DEFAULT_FILTER_STATE)}
         availableDepartments={availableDepartments}
+        clients={clients}
         taskLabels={taskLabels}
         taskLabelMap={taskLabelMap}
         counts={counts}
@@ -151,6 +153,20 @@ export function SharedWorkspacePage({
                       className="hover:bg-[#F4F6FA]/60 dark:hover:bg-slate-800/40"
                     >
                       <td className="py-3.5 px-4 max-w-sm">
+                        {(task.taskCode || task.clientName) && (
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] mb-0.5">
+                            {task.taskCode && (
+                              <span className="font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                                {task.taskCode}
+                              </span>
+                            )}
+                            {task.clientName && (
+                              <span className="font-semibold text-[#172D4D] dark:text-slate-200 truncate">
+                                · {task.clientName}
+                              </span>
+                            )}
+                          </div>
+                        )}
                         <Link
                           to={`/taches/${task.id}`}
                           className="font-semibold text-[#172D4D] dark:text-slate-100 hover:text-[#3578C8] dark:hover:text-blue-400 block truncate"

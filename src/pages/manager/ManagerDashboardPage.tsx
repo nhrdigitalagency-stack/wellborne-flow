@@ -114,6 +114,12 @@ export function ManagerDashboardPage() {
         </div>
         <div className="flex flex-wrap items-center gap-2.5">
           <Link
+            to="/bilan-journalier"
+            className="px-3.5 py-2 text-sm font-medium text-[#172D4D] dark:text-slate-200 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+          >
+            Bilans 15h30
+          </Link>
+          <Link
             to="/validations"
             className="px-3.5 py-2 text-sm font-medium text-[#172D4D] dark:text-slate-200 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700 rounded-lg hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
           >
@@ -268,6 +274,12 @@ export function ManagerDashboardPage() {
                 className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
               >
                 <div className="min-w-0">
+                  {(t.taskCode || t.clientName) && (
+                    <p className="text-[11px] font-mono-num text-[#3578C8] dark:text-blue-400 truncate mb-0.5">
+                      {t.taskCode || ''}
+                      {t.clientName ? ` · ${t.clientName}` : ''}
+                    </p>
+                  )}
                   <Link
                     to={`/taches/${t.id}`}
                     className="text-sm font-semibold text-[#172D4D] dark:text-slate-100 hover:text-[#3578C8] dark:hover:text-blue-400 block truncate"

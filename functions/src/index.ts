@@ -17,6 +17,7 @@ setGlobalOptions({
 });
 
 export {
+  sendDailyCheckin15h30Reminders,
   sendDailyEveningReminders,
   sendDailyUnsettled21hReminders,
 } from './reminders/dailyReminder';

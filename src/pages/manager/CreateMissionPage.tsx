@@ -1,11 +1,13 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { ArrowLeft, Check, Loader2, Plus, Trash2, Users } from 'lucide-react';
+import { ClientSelectorField } from '../../components/tasks/ClientSelectorField';
 import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
 import { UserAvatar } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
+import { generateStructuredTaskCode } from '../../services/clients/clientService';
 import { createAndPublishMission } from '../../services/missions/missionService';
 import type { TaskPriority } from '../../types';
 import { addDaysISO, getTodayDoualaISO } from '../../utils/dateUtils';
@@ -22,6 +24,12 @@ export function CreateMissionPage() {
   const [description, setDescription] = useState('');
   const [objectives, setObjectives] = useState('');
   const [instructions, setInstructions] = useState('');
+  const [clientId, setClientId] = useState<string | null>(null);
+  const [clientName, setClientName] = useState<string | null>(null);
+  const [clientCode, setClientCode] = useState<string | null>(null);
+  const [missionCode, setMissionCode] = useState(() =>
+    generateStructuredTaskCode({ prefix: 'MS', dateISO: today })
+  );
   const [startAt, setStartAt] = useState(today);
   const [dueAt, setDueAt] = useState(addDaysISO(today, 5));
   const [priority, setPriority] = useState<TaskPriority>('high');
@@ -70,6 +78,10 @@ export function CreateMissionPage() {
         description,
         objectives,
         instructions,
+        clientId,
+        clientName,
+        clientCode,
+        missionCode,
         startAt,
         dueAt,
         priority,
@@ -79,7 +91,7 @@ export function CreateMissionPage() {
         attachments,
       });
       showToast(
-        `Mission publiée : ${assignees.length} affectation${
+        `Mission [${missionCode}] publiée : ${assignees.length} affectation${
           assignees.length > 1 ? 's indépendantes créées' : ' indépendante créée'
         } et notifiée${assignees.length > 1 ? 's' : ''}.`
       );
@@ -123,6 +135,22 @@ export function CreateMissionPage() {
 
       <form onSubmit={handleSubmit} className="space-y-6">
         <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-6 space-y-5">
+          <ClientSelectorField
+            clientId={clientId}
+            clientName={clientName}
+            clientCode={clientCode}
+            codeValue={missionCode}
+            prefix="MS"
+            dateISO={startAt}
+            disabled={submitting}
+            onClientChange={(next) => {
+              setClientId(next.clientId);
+              setClientName(next.clientName);
+              setClientCode(next.clientCode);
+            }}
+            onCodeChange={setMissionCode}
+          />
+
           <div>
             <label htmlFor="m-title" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
               Titre de la mission *

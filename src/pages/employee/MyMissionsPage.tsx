@@ -44,6 +44,10 @@ export function MyMissionsPage() {
       if (globalSearchQuery.trim()) {
         const mission = missionMap.get(a.missionId);
         return matchesKeywords(globalSearchQuery, [
+          a.taskCode,
+          a.clientName,
+          a.clientCode,
+          mission?.missionCode,
           a.missionTitle,
           a.assignedByName,
           mission?.description,
@@ -158,6 +162,22 @@ export function MyMissionsPage() {
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                   <div className="space-y-1.5 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2 text-xs text-[#667085] dark:text-slate-400">
+                      {(mission?.missionCode || assignment.taskCode) && (
+                        <>
+                          <span className="font-mono-num font-bold text-[#3578C8] dark:text-blue-400">
+                            {mission?.missionCode || assignment.taskCode}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
+                      {(assignment.clientName || mission?.clientName) && (
+                        <>
+                          <span className="font-semibold text-[#172D4D] dark:text-slate-200">
+                            {assignment.clientName || mission?.clientName}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                        </>
+                      )}
                       <PriorityLabel priority={assignment.priority} />
                       <span aria-hidden="true">·</span>
                       <span className="font-medium text-[#172D4D] dark:text-slate-200">

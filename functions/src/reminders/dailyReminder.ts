@@ -415,3 +415,122 @@ export const sendDailyUnsettled21hReminders = onSchedule(
     });
   }
 );
+
+/**
+ * Notification quotidienne automatique à 15h30 (heure locale Africa/Douala)
+ * invitant chaque collaborateur actif à renseigner son bilan concret des travaux du jour.
+ */
+export const sendDailyCheckin15h30Reminders = onSchedule(
+  {
+    schedule: '30 15 * * *',
+    timeZone: DEFAULT_TIMEZONE,
+    retryCount: 2,
+  },
+  async () => {
+    const settingsSnap = await db.collection('organizationSettings').doc('global').get();
+    const settings = settingsSnap.exists ? settingsSnap.data() : null;
+    const timeZone =
+      typeof settings?.timezone === 'string' && settings.timezone.length > 0
+        ? settings.timezone
+        : DEFAULT_TIMEZONE;
+    const todayKey = getLocalDateKey(new Date(), timeZone);
+
+    const [usersSnap, reportsSnap] = await Promise.all([
+      db.collection('users').where('accountStatus', '==', 'active').get(),
+      db.collection('dailyWorkReports').where('localDate', '==', todayKey).get(),
+    ]);
+
+    const submittedUsers = new Set(
+      reportsSnap.docs.map((d) => String(d.data().userId || ''))
+    );
+
+    let notificationsCreated = 0;
+    let pushSentCount = 0;
+    const messaging = getMessaging();
+
+    for (const userDoc of usersSnap.docs) {
+      const uid = userDoc.id;
+      const userData = userDoc.data();
+      if (submittedUsers.has(uid)) continue;
+      if (userData.notificationPreferences?.dailyReminder === false) continue;
+
+      const deliveryId = `d1530_${uid}_${todayKey}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+      const deliveryRef = db.collection('reminderDeliveries').doc(deliveryId);
+      const existingDelivery = await deliveryRef.get();
+      if (existingDelivery.exists) continue;
+
+      const firstName = String(userData.firstName || 'Collaborateur');
+      const title = 'Bilan journalier 15h30 — Renseignez vos travaux du jour';
+      const message =
+        `Bonjour ${firstName}, il est 15h30 ! N’oubliez pas de saisir votre bilan journalier sur WELLBORNE FLOW ` +
+        `pour consigner ce que vous avez concrètement accompli aujourd’hui.`;
+
+      const batch = db.batch();
+      batch.set(deliveryRef, {
+        userId: uid,
+        taskId: `checkin_${todayKey}`,
+        localDate: todayKey,
+        reminderType: 'daily_15h30_checkin',
+        sentAt: FieldValue.serverTimestamp(),
+      });
+      batch.set(db.collection('notifications').doc(), {
+        recipientId: uid,
+        type: 'daily_checkin_15h30',
+        title: title.slice(0, 200),
+        message: message.slice(0, 2000),
+        entityType: 'daily_report',
+        entityId: `${uid}_${todayKey}`,
+        readAt: null,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+      notificationsCreated += 1;
+
+      if (userData.notificationPreferences?.webPush !== false) {
+        const tokensSnap = await db
+          .collection('deviceTokens')
+          .where('userId', '==', uid)
+          .where('enabled', '==', true)
+          .get();
+        const tokens = tokensSnap.docs
+          .map((d) => String(d.data().token || ''))
+          .filter((tok) => tok.length > 10 && !tok.startsWith('browser_webpush_'));
+        if (tokens.length > 0) {
+          const res = await messaging.sendEachForMulticast({
+            tokens,
+            notification: {
+              title,
+              body: message,
+            },
+            data: {
+              route: '/bilan-journalier',
+              localDate: todayKey,
+            },
+          });
+          pushSentCount += res.successCount;
+        }
+      }
+    }
+
+    await db.collection('auditLogs').add({
+      actorUid: 'system_scheduler',
+      actorName: 'Planificateur Cloud (15h30 Bilan journalier)',
+      action: 'daily_15h30_checkin_reminders_run',
+      entityType: 'reminder',
+      entityId: `d1530_${todayKey}`,
+      timestamp: FieldValue.serverTimestamp(),
+      metadata: {
+        localDate: todayKey,
+        timezone: timeZone,
+        notificationsCreated,
+        pushSentCount,
+      },
+    });
+
+    logger.info('Rappels quotidiens 15h30 exécutés', {
+      todayKey,
+      notificationsCreated,
+      pushSentCount,
+    });
+  }
+);

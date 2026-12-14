@@ -8,7 +8,7 @@ import {
   Tag,
   X,
 } from 'lucide-react';
-import type { TaskLabel, TaskLabelGroup, TaskStatus, UserPublic } from '../../types';
+import type { ClientRecord, TaskLabel, TaskLabelGroup, TaskStatus, UserPublic } from '../../types';
 import {
   CombinedTaskFilterState,
   FilterCountSummary,
@@ -24,6 +24,7 @@ interface CombinedTaskFilterBarProps {
   onChange: (next: CombinedTaskFilterState) => void;
   onReset: () => void;
   availableDepartments: string[];
+  clients?: ClientRecord[];
   taskLabels: TaskLabel[];
   taskLabelMap: Map<string, TaskLabel>;
   counts: FilterCountSummary;
@@ -44,6 +45,7 @@ export function CombinedTaskFilterBar({
   onChange,
   onReset,
   availableDepartments,
+  clients = [],
   taskLabels,
   taskLabelMap,
   counts,
@@ -116,6 +118,8 @@ export function CombinedTaskFilterBar({
       onChange({ ...filters, priority: 'all' });
     } else if (type === 'department') {
       onChange({ ...filters, department: 'all' });
+    } else if (type === 'client') {
+      onChange({ ...filters, client: 'all' });
     } else if (type === 'status') {
       onChange({ ...filters, status: 'all' });
     } else if (type === 'payment') {
@@ -148,7 +152,7 @@ export function CombinedTaskFilterBar({
             type="search"
             value={filters.search}
             onChange={(e) => onChange({ ...filters, search: e.target.value })}
-            placeholder="Rechercher par titre, description, département, étiquette…"
+            placeholder="Rechercher par code, client, titre, département…"
             aria-label="Rechercher une tâche"
             className="w-full pl-9 pr-3 py-2 text-sm bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 placeholder:text-[#667085] dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#3578C8]/30"
           />
@@ -333,6 +337,30 @@ export function CombinedTaskFilterBar({
             <option value="settled">Déjà payé / soldé ({counts.byPayment.settled || 0})</option>
             <option value="unsettled">Non soldé ({counts.byPayment.unsettled || 0})</option>
             <option value="pending_review">En attente de clôture ({counts.byPayment.pending_review || 0})</option>
+          </select>
+          <ChevronDown className="w-3.5 h-3.5 text-[#667085] dark:text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-70" />
+        </div>
+
+        {/* Filtre Client */}
+        <div className="relative">
+          <select
+            value={filters.client || 'all'}
+            onChange={(e) => onChange({ ...filters, client: e.target.value })}
+            aria-label="Filtrer par client"
+            className="px-2.5 py-1.5 pr-7 border border-slate-200 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100 bg-white dark:bg-[#0F172A] appearance-none cursor-pointer font-medium max-w-48 truncate"
+          >
+            <option value="all">Tous clients</option>
+            <option value="internal">
+              Travail interne ({counts.byClient.internal || 0})
+            </option>
+            {clients.map((c) => {
+              const count = counts.byClient[c.name] || 0;
+              return (
+                <option key={c.id} value={c.name}>
+                  [{c.code}] {c.name} {count > 0 ? `(${count})` : ''}
+                </option>
+              );
+            })}
           </select>
           <ChevronDown className="w-3.5 h-3.5 text-[#667085] dark:text-slate-400 absolute right-2 top-1/2 -translate-y-1/2 pointer-events-none opacity-70" />
         </div>

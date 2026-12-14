@@ -105,6 +105,9 @@ export function searchWorkspaceItems(params: {
   const matchedTasks = Array.from(taskMap.values())
     .filter((t) =>
       matchesKeywords(normalizedQuery, [
+        t.taskCode,
+        t.clientName,
+        t.clientCode,
         t.title,
         t.description,
         t.category,
@@ -114,6 +117,9 @@ export function searchWorkspaceItems(params: {
       ])
     )
     .sort((a, b) => {
+      const aCodeMatch = normalizeSearchText(a.taskCode).includes(normalizedQuery) ? 0 : 1;
+      const bCodeMatch = normalizeSearchText(b.taskCode).includes(normalizedQuery) ? 0 : 1;
+      if (aCodeMatch !== bCodeMatch) return aCodeMatch - bCodeMatch;
       const aTitleMatch = normalizeSearchText(a.title).includes(normalizedQuery) ? 0 : 1;
       const bTitleMatch = normalizeSearchText(b.title).includes(normalizedQuery) ? 0 : 1;
       if (aTitleMatch !== bTitleMatch) return aTitleMatch - bTitleMatch;
@@ -137,6 +143,9 @@ export function searchWorkspaceItems(params: {
       const assigneeNames = assigns.map((a) => a.employeeName).join(' ');
       if (
         matchesKeywords(normalizedQuery, [
+          m.missionCode,
+          m.clientName,
+          m.clientCode,
           m.title,
           m.description,
           m.objectives,
@@ -149,9 +158,9 @@ export function searchWorkspaceItems(params: {
         seenMissionIds.add(m.id);
         missionHits.push({
           id: m.id,
-          title: m.title,
+          title: m.missionCode ? `[${m.missionCode}] ${m.title}` : m.title,
           description: m.description,
-          category: m.category,
+          category: m.clientName ? `${m.category} · ${m.clientName}` : m.category,
           priority: m.priority,
           dueAt: m.dueAt,
           subtitle: `${assigns.length} collaborateur${assigns.length > 1 ? 's' : ''} affecté${assigns.length > 1 ? 's' : ''}`,
@@ -168,6 +177,10 @@ export function searchWorkspaceItems(params: {
     const mission = employeeMissionMap.get(a.missionId);
     if (
       matchesKeywords(normalizedQuery, [
+        a.taskCode,
+        a.clientName,
+        a.clientCode,
+        mission?.missionCode,
         a.missionTitle,
         a.assignedByName,
         a.employeeName,
@@ -180,9 +193,9 @@ export function searchWorkspaceItems(params: {
       seenMissionIds.add(a.missionId);
       missionHits.push({
         id: a.missionId,
-        title: a.missionTitle,
+        title: mission?.missionCode ? `[${mission.missionCode}] ${a.missionTitle}` : a.missionTitle,
         description: mission?.description || '',
-        category: mission?.category || 'Mission',
+        category: a.clientName ? `${mission?.category || 'Mission'} · ${a.clientName}` : mission?.category || 'Mission',
         priority: a.priority,
         dueAt: a.dueAt,
         subtitle: `Attribuée par ${a.assignedByName}`,

@@ -23,6 +23,7 @@ import type {
 } from '../../types';
 import { clampManualProgress, computeAutoProgress, sanitizeText } from '../../utils/taskUtils';
 import { recordAuditLog } from '../audit/auditService';
+import { generateStructuredTaskCode, normalizeClientCode } from '../clients/clientService';
 import {
   BOOTSTRAP_ADMIN_EMAIL,
   db,
@@ -41,6 +42,12 @@ export interface CreateTaskInput {
   priority: TaskPriority;
   category: string;
   labelIds?: string[];
+  clientId?: string | null;
+  clientName?: string | null;
+  clientCode?: string | null;
+  taskCode?: string | null;
+  assigneeUid?: string | null;
+  assigneeName?: string | null;
   publicationStatus: PublicationStatus;
   subtasks: { title: string; description?: string }[];
   attachments?: Array<{ id: string; name: string; url: string; type: string; size?: number }>;
@@ -98,6 +105,32 @@ export async function createPersonalTask(
   const taskRef = doc(collection(db, 'tasks'));
   const taskId = taskRef.id;
   const fullName = `${actor.firstName} ${actor.lastName}`.trim();
+  const isManagerActor = actor.role === 'manager' || isActorAdmin(actor);
+  const hasExternalAssignee = Boolean(input.assigneeUid && input.assigneeUid !== actor.uid);
+
+  if (hasExternalAssignee && !isManagerActor) {
+    throw new Error('Seuls les responsables et administrateurs peuvent attribuer une tâche directement à un autre collaborateur.');
+  }
+
+  const targetOwnerId = hasExternalAssignee ? (input.assigneeUid as string) : actor.uid;
+  const targetOwnerName = hasExternalAssignee
+    ? sanitizeText(input.assigneeName || '', 160) || 'Collaborateur'
+    : sanitizeText(fullName, 160);
+  const effectivePublicationStatus: PublicationStatus = hasExternalAssignee
+    ? 'published'
+    : input.publicationStatus;
+
+  const cleanClientCode = input.clientCode ? normalizeClientCode(input.clientCode) : null;
+  const cleanClientName = input.clientName ? sanitizeText(input.clientName, 120) : null;
+  const cleanClientId = input.clientId ? sanitizeText(input.clientId, 128) : null;
+  const finalTaskCode =
+    sanitizeText(input.taskCode || '', 40).toUpperCase() ||
+    generateStructuredTaskCode({
+      clientCode: cleanClientCode,
+      prefix: 'WB',
+      dateISO: input.plannedDate || input.startAt,
+    });
+
   const validSubtasks = input.subtasks
     .map((s) => ({ title: sanitizeText(s.title, 200), description: sanitizeText(s.description || '', 1000) }))
     .filter((s) => s.title.length > 0);
@@ -108,12 +141,16 @@ export async function createPersonalTask(
   try {
     // 1. Créer d'abord le document parent (nécessaire pour la règle Master Gate des sous-tâches)
     await setDoc(taskRef, {
+      taskCode: finalTaskCode,
+      clientId: cleanClientId,
+      clientName: cleanClientName,
+      clientCode: cleanClientCode,
       title: sanitizeText(input.title, 200),
       description: sanitizeText(input.description, 4000),
       createdBy: actor.uid,
       creatorName: sanitizeText(fullName, 160),
-      ownerId: actor.uid,
-      ownerName: sanitizeText(fullName, 160),
+      ownerId: targetOwnerId,
+      ownerName: targetOwnerName,
       source: 'personal',
       missionId: null,
       assignmentId: null,
@@ -124,7 +161,7 @@ export async function createPersonalTask(
       category: sanitizeText(input.category || 'Opérations', 80),
       labelIds: normalizeLabelIds(input.labelIds),
       status: 'todo',
-      publicationStatus: input.publicationStatus,
+      publicationStatus: effectivePublicationStatus,
       progressMode: validSubtasks.length > 0 ? 'auto' : 'manual',
       progress: 0,
       subtaskCount: validSubtasks.length,
@@ -148,21 +185,40 @@ export async function createPersonalTask(
           completed: false,
           completedBy: null,
           completedAt: null,
-          ownerId: actor.uid,
-          publicationStatus: input.publicationStatus,
+          ownerId: targetOwnerId,
+          publicationStatus: effectivePublicationStatus,
           createdAt: serverTimestamp(),
         });
       });
       await batch.commit();
     }
 
+    if (hasExternalAssignee) {
+      const clientLabel = cleanClientName ? ` — Client : ${cleanClientName}` : '';
+      await createNotification({
+        recipientId: targetOwnerId,
+        type: 'task_assigned',
+        title: `Tâche attribuée [${finalTaskCode}] : ${sanitizeText(input.title, 120)}`,
+        message: `${fullName} vous a attribué la tâche « ${sanitizeText(input.title, 120)} » (${finalTaskCode}${clientLabel}) avec échéance le ${input.dueAt}.`,
+        entityType: 'task',
+        entityId: taskId,
+      });
+    }
+
     await recordAuditLog({
       actorUid: actor.uid,
       actorName: fullName,
-      action: input.publicationStatus === 'published' ? 'task_created_published' : 'task_created_draft',
+      action: hasExternalAssignee
+        ? 'task_created_attributed'
+        : effectivePublicationStatus === 'published'
+        ? 'task_created_published'
+        : 'task_created_draft',
       entityType: 'task',
       entityId: taskId,
       metadata: {
+        taskCode: finalTaskCode,
+        clientName: cleanClientName,
+        ownerId: targetOwnerId,
         title: sanitizeText(input.title, 200),
         priority: input.priority,
         subtasks: validSubtasks.length,
@@ -179,6 +235,10 @@ export async function updatePersonalTaskDetails(
   actor: UserPrivate,
   task: Task,
   updates: {
+    taskCode?: string | null;
+    clientId?: string | null;
+    clientName?: string | null;
+    clientCode?: string | null;
     title?: string;
     description?: string;
     startAt?: string;
@@ -200,6 +260,18 @@ export async function updatePersonalTaskDetails(
     updatedAt: serverTimestamp(),
   };
 
+  if (updates.taskCode !== undefined) {
+    patch.taskCode = updates.taskCode ? sanitizeText(updates.taskCode, 40).toUpperCase() : null;
+  }
+  if (updates.clientId !== undefined) {
+    patch.clientId = updates.clientId ? sanitizeText(updates.clientId, 128) : null;
+  }
+  if (updates.clientName !== undefined) {
+    patch.clientName = updates.clientName ? sanitizeText(updates.clientName, 120) : null;
+  }
+  if (updates.clientCode !== undefined) {
+    patch.clientCode = updates.clientCode ? normalizeClientCode(updates.clientCode) : null;
+  }
   if (updates.title !== undefined) patch.title = sanitizeText(updates.title, 200);
   if (updates.description !== undefined) patch.description = sanitizeText(updates.description, 4000);
   if (updates.startAt !== undefined) patch.startAt = updates.startAt;
