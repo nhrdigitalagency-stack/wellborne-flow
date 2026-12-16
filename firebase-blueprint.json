@@ -196,7 +196,7 @@
       "type": "object",
       "properties": {
         "recipientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["mission_assigned", "mission_accepted", "mission_rejected", "task_assigned", "task_due_soon", "task_overdue", "comment_added", "work_submitted", "work_approved", "changes_requested", "daily_reminder", "daily_checkin_15h30", "account_activated", "task_first_validated", "task_final_validated", "task_settlement_updated", "unsettled_tasks_21h"] },
+        "type": { "type": "string", "enum": ["mission_assigned", "mission_accepted", "mission_rejected", "task_assigned", "task_due_soon", "task_overdue", "comment_added", "work_submitted", "work_approved", "changes_requested", "daily_reminder", "daily_checkin_15h30", "daily_tomorrow_plan_20h", "account_activated", "task_first_validated", "task_final_validated", "task_settlement_updated", "unsettled_tasks_21h"] },
         "title": { "type": "string", "minLength": 1, "maxLength": 200 },
         "message": { "type": "string", "minLength": 1, "maxLength": 2000 },
         "entityType": { "type": "string", "enum": ["task", "mission", "assignment", "report", "account", "message", "daily_report", "client"] },
@@ -262,7 +262,7 @@
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "taskId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "localDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
-        "reminderType": { "type": "string", "enum": ["daily_20h", "manual_admin", "daily_21h_unsettled", "manual_21h_unsettled", "daily_15h30_checkin", "manual_15h30_checkin"] },
+        "reminderType": { "type": "string", "enum": ["daily_20h", "manual_admin", "daily_21h_unsettled", "manual_21h_unsettled", "daily_15h30_checkin", "manual_15h30_checkin", "daily_20h_tomorrow_plan", "manual_20h_tomorrow_plan"] },
         "sentAt": { "type": "string", "format": "date-time" }
       },
       "required": ["userId", "taskId", "localDate", "reminderType", "sentAt"]

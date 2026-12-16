@@ -11,7 +11,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import type { AppNotification, DeviceToken, NotificationType, Task, UserPublic } from '../../types';
-import { getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
+import { addDaysISO, getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
 import { sanitizeText, selectTodayUnsettledTasks } from '../../utils/taskUtils';
 import { auth, db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase/config';
 
@@ -600,4 +600,124 @@ export async function runDailyCheckin15h30NotificationCycle(params: {
   }
 
   return { sentRecipients, skippedDuplicates, alreadySubmittedCount };
+}
+
+/**
+ * Compte les tâches actives d'un collaborateur déjà planifiées ou dues pour une date donnée (ex: demain).
+ */
+export function countUserTasksPlannedForDate(
+  tasks: Task[],
+  userId: string,
+  targetDateISO: string
+): number {
+  const day = targetDateISO.slice(0, 10);
+  if (!day) return 0;
+  return tasks.filter((t) => {
+    if (t.deletedAt || t.status === 'cancelled') return false;
+    if (t.ownerId !== userId) return false;
+    const plannedDay = t.plannedDate?.slice(0, 10) || '';
+    const startDay = t.startAt?.slice(0, 10) || '';
+    const dueDay = t.dueAt?.slice(0, 10) || '';
+    return plannedDay === day || startDay === day || dueDay === day;
+  }).length;
+}
+
+/**
+ * Rappel quotidien de 20h00 (Africa/Douala) invitant chaque collaborateur actif
+ * à noter et planifier ses tâches à faire le lendemain.
+ * - Idempotence stricte via `reminderDeliveries/p20_{uid}_{todayISO}`.
+ */
+export async function runTomorrowPlanning20hNotificationCycle(params: {
+  tasks: Task[];
+  directoryUsers: UserPublic[];
+  actorUid: string;
+  isAdminActor: boolean;
+  isManual?: boolean;
+}): Promise<{ sentRecipients: number; skippedDuplicates: number; alreadyPlannedUsers: number }> {
+  const { tasks, directoryUsers, actorUid, isAdminActor, isManual = false } = params;
+  const todayISO = getTodayDoualaISO();
+  const tomorrowISO = addDaysISO(todayISO, 1);
+
+  const targets: UserPublic[] = isAdminActor
+    ? directoryUsers.filter((u) => u.accountStatus === 'active')
+    : directoryUsers.filter((u) => u.uid === actorUid && u.accountStatus === 'active');
+
+  if (targets.length === 0 && !isAdminActor) {
+    targets.push({
+      uid: actorUid,
+      firstName: 'Collaborateur',
+      lastName: '',
+      role: 'employee',
+      accountStatus: 'active',
+      workspaceVisibility: 'company',
+      updatedAt: null as unknown as UserPublic['updatedAt'],
+    });
+  }
+
+  let sentRecipients = 0;
+  let skippedDuplicates = 0;
+  let alreadyPlannedUsers = 0;
+  const reminderType = isManual && isAdminActor ? 'manual_20h_tomorrow_plan' : 'daily_20h_tomorrow_plan';
+
+  for (const user of targets) {
+    const tomorrowCount = countUserTasksPlannedForDate(tasks, user.uid, tomorrowISO);
+    if (tomorrowCount > 0) {
+      alreadyPlannedUsers += 1;
+    }
+
+    const baseId = isManual
+      ? `p20m_${user.uid}_${todayISO}_${Date.now()}`
+      : `p20_${user.uid}_${todayISO}`;
+    const deliveryId = baseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+
+    if (!isManual) {
+      try {
+        const snap = await getDoc(doc(db, 'reminderDeliveries', deliveryId));
+        if (snap.exists()) {
+          skippedDuplicates += 1;
+          continue;
+        }
+      } catch {
+        // Ignorer une erreur transitoire
+      }
+    }
+
+    const firstName = user.firstName || 'Collaborateur';
+    const title = `Planification 20h00 — Notez vos tâches de demain (${tomorrowISO})`;
+    const body =
+      tomorrowCount === 0
+        ? `Bonsoir ${firstName}, il est 20h00 ! Prenez un moment pour noter vos tâches à faire demain (${tomorrowISO}) dans WELLBORNE FLOW afin de bien préparer votre journée.`
+        : `Bonsoir ${firstName}, il est 20h00 ! Vous avez déjà ${tomorrowCount} tâche${tomorrowCount > 1 ? 's' : ''} planifiée${tomorrowCount > 1 ? 's' : ''} pour demain (${tomorrowISO}). Pensez à noter ou compléter les autres actions prévues.`;
+
+    const batch = writeBatch(db);
+    batch.set(doc(db, 'reminderDeliveries', deliveryId), {
+      userId: user.uid,
+      taskId: `tomorrow_plan_${tomorrowISO}`,
+      localDate: todayISO,
+      reminderType,
+      sentAt: serverTimestamp(),
+    });
+    batch.set(doc(collection(db, 'notifications')), {
+      recipientId: user.uid,
+      type: 'daily_tomorrow_plan_20h',
+      title: sanitizeText(title, 200),
+      message: sanitizeText(body, 2000),
+      entityType: 'task',
+      entityId: tomorrowISO,
+      readAt: null,
+      createdAt: serverTimestamp(),
+    });
+
+    try {
+      await batch.commit();
+      sentRecipients += 1;
+      if (user.uid === actorUid) {
+        await showSystemBrowserNotification(title, body, `p20_${todayISO}`);
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
+    }
+  }
+
+  return { sentRecipients, skippedDuplicates, alreadyPlannedUsers };
 }

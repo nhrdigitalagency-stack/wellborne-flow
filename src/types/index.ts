@@ -245,6 +245,7 @@ export type NotificationType =
   | 'changes_requested'
   | 'daily_reminder'
   | 'daily_checkin_15h30'
+  | 'daily_tomorrow_plan_20h'
   | 'account_activated'
   | 'task_first_validated'
   | 'task_final_validated'

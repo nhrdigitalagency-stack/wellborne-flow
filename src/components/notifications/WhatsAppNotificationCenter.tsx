@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   BellRing,
+  CalendarPlus,
   Check,
   ClipboardEdit,
   ExternalLink,
@@ -22,6 +23,9 @@ export function resolveNotificationRoute(
 ): string {
   if (notif.type === 'daily_checkin_15h30' || notif.entityType === 'daily_report') {
     return '/bilan-journalier';
+  }
+  if (notif.type === 'daily_tomorrow_plan_20h') {
+    return '/taches/nouvelle?date=demain';
   }
   if (notif.type === 'unsettled_tasks_21h') {
     return role === 'admin' ? '/validations?tab=unsettled' : '/mes-taches?reglement=unsettled';
@@ -74,6 +78,13 @@ function getPopupMeta(popup: LiveScreenPopup): {
         ctaLabel: 'Faire mon bilan',
         Icon: ClipboardEdit,
       };
+    case 'daily_tomorrow_plan_20h':
+      return {
+        badge: 'Planification 20h00',
+        accentBg: 'bg-[#3578C8]',
+        ctaLabel: 'Planifier demain',
+        Icon: CalendarPlus,
+      };
     case 'task_assigned':
       return {
         badge: 'Tâche attribuée',
@@ -119,7 +130,11 @@ export function WhatsAppNotificationCenter() {
 
     const timers = livePopups.map((popup) => {
       if (hoveredId === popup.id) return null;
-      const timeoutMs = popup.notificationType === 'daily_checkin_15h30' ? 28000 : 14000;
+      const timeoutMs =
+        popup.notificationType === 'daily_checkin_15h30' ||
+        popup.notificationType === 'daily_tomorrow_plan_20h'
+          ? 28000
+          : 14000;
       return window.setTimeout(() => {
         dismissLivePopup(popup.id);
       }, timeoutMs);

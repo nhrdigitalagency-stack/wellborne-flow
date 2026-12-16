@@ -12,6 +12,7 @@ import {
 import {
   playNotificationChime,
   runDailyCheckin15h30NotificationCycle,
+  runTomorrowPlanning20hNotificationCycle,
   runUnsettledTasks21hNotificationCycle,
   subscribeUserNotifications,
 } from '../services/notifications/notificationService';
@@ -550,6 +551,57 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     teamDirectory,
     myDailyWorkReports,
     companyDailyWorkReports,
+  ]);
+
+  // Déclencheur automatique du rappel quotidien de 20h00 (Africa/Douala)
+  // invitant chaque collaborateur à noter ses tâches à faire le lendemain
+  const lastTomorrowPlanDayDoualaRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!isAuthorizedActive || !profile || !dataReady) return;
+
+    const checkAndRun20hTomorrowPlan = async () => {
+      const todayISO = getTodayDoualaISO();
+      const currentHHmm = getCurrentTimeDouala();
+      const targetHHmm = orgSettings?.reminderTime || '20:00';
+
+      if (!isAfterOrEqualLocalTime(currentHHmm, targetHHmm)) {
+        return;
+      }
+
+      if (lastTomorrowPlanDayDoualaRef.current === todayISO) {
+        return;
+      }
+
+      const mergedMap = new Map(publishedTasks.map((t) => [t.id, t]));
+      myTasks.forEach((t) => mergedMap.set(t.id, t));
+
+      lastTomorrowPlanDayDoualaRef.current = todayISO;
+      try {
+        await runTomorrowPlanning20hNotificationCycle({
+          tasks: Array.from(mergedMap.values()),
+          directoryUsers: teamDirectory,
+          actorUid: profile.uid,
+          isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+          isManual: false,
+        });
+      } catch {
+        // Idempotence protégée par reminderDeliveries
+      }
+    };
+
+    void checkAndRun20hTomorrowPlan();
+    const interval = window.setInterval(() => void checkAndRun20hTomorrowPlan(), 60000);
+    return () => window.clearInterval(interval);
+  }, [
+    isAuthorizedActive,
+    profile,
+    dataReady,
+    orgSettings?.reminderTime,
+    isBootstrapAdmin,
+    publishedTasks,
+    myTasks,
+    teamDirectory,
   ]);
 
   // Déclencheur automatique de la notification quotidienne de 21h00 (Africa/Douala)

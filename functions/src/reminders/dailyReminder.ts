@@ -20,6 +20,12 @@ function getLocalDateKey(date: Date, timeZone: string): string {
   return `${year}-${month}-${day}`;
 }
 
+function addDaysToLocalKey(localKey: string, days: number): string {
+  const [y, m, d] = localKey.slice(0, 10).split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + days));
+  return dt.toISOString().slice(0, 10);
+}
+
 /**
  * Rappel quotidien automatique à 20h00 (heure locale Africa/Douala).
  * - Identifie les tâches publiées, non supprimées et non terminées/annulées
@@ -529,6 +535,139 @@ export const sendDailyCheckin15h30Reminders = onSchedule(
 
     logger.info('Rappels quotidiens 15h30 exécutés', {
       todayKey,
+      notificationsCreated,
+      pushSentCount,
+    });
+  }
+);
+
+/**
+ * Notification quotidienne automatique à 20h00 (heure locale Africa/Douala)
+ * rappelant à chaque collaborateur actif de noter ses tâches à faire le lendemain.
+ */
+export const sendDailyTomorrowPlan20hReminders = onSchedule(
+  {
+    schedule: '0 20 * * *',
+    timeZone: DEFAULT_TIMEZONE,
+    retryCount: 2,
+  },
+  async () => {
+    const settingsSnap = await db.collection('organizationSettings').doc('global').get();
+    const settings = settingsSnap.exists ? settingsSnap.data() : null;
+    const timeZone =
+      typeof settings?.timezone === 'string' && settings.timezone.length > 0
+        ? settings.timezone
+        : DEFAULT_TIMEZONE;
+    const todayKey = getLocalDateKey(new Date(), timeZone);
+    const tomorrowKey = addDaysToLocalKey(todayKey, 1);
+
+    const [usersSnap, tasksSnap] = await Promise.all([
+      db.collection('users').where('accountStatus', '==', 'active').get(),
+      db.collection('tasks').get(),
+    ]);
+
+    const tomorrowCountByUser = new Map<string, number>();
+    for (const tDoc of tasksSnap.docs) {
+      const data = tDoc.data();
+      if (data.deletedAt != null || data.status === 'cancelled') continue;
+      const ownerId = String(data.ownerId || '');
+      if (!ownerId) continue;
+      const plannedDay = typeof data.plannedDate === 'string' ? data.plannedDate.slice(0, 10) : '';
+      const startDay = typeof data.startAt === 'string' ? data.startAt.slice(0, 10) : '';
+      const dueDay = typeof data.dueAt === 'string' ? data.dueAt.slice(0, 10) : '';
+      if (plannedDay === tomorrowKey || startDay === tomorrowKey || dueDay === tomorrowKey) {
+        tomorrowCountByUser.set(ownerId, (tomorrowCountByUser.get(ownerId) || 0) + 1);
+      }
+    }
+
+    let notificationsCreated = 0;
+    let pushSentCount = 0;
+    const messaging = getMessaging();
+
+    for (const userDoc of usersSnap.docs) {
+      const uid = userDoc.id;
+      const userData = userDoc.data();
+      if (userData.notificationPreferences?.dailyReminder === false) continue;
+
+      const deliveryId = `p20_${uid}_${todayKey}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+      const deliveryRef = db.collection('reminderDeliveries').doc(deliveryId);
+      const existingDelivery = await deliveryRef.get();
+      if (existingDelivery.exists) continue;
+
+      const firstName = String(userData.firstName || 'Collaborateur');
+      const tomorrowCount = tomorrowCountByUser.get(uid) || 0;
+      const title = `Planification 20h00 — Notez vos tâches de demain (${tomorrowKey})`;
+      const message =
+        tomorrowCount === 0
+          ? `Bonsoir ${firstName}, il est 20h00 ! Prenez un moment pour noter vos tâches à faire demain (${tomorrowKey}) dans WELLBORNE FLOW afin de bien préparer votre journée.`
+          : `Bonsoir ${firstName}, il est 20h00 ! Vous avez déjà ${tomorrowCount} tâche${tomorrowCount > 1 ? 's' : ''} planifiée${tomorrowCount > 1 ? 's' : ''} pour demain (${tomorrowKey}). Pensez à noter ou compléter les autres actions prévues.`;
+
+      const batch = db.batch();
+      batch.set(deliveryRef, {
+        userId: uid,
+        taskId: `tomorrow_plan_${tomorrowKey}`,
+        localDate: todayKey,
+        reminderType: 'daily_20h_tomorrow_plan',
+        sentAt: FieldValue.serverTimestamp(),
+      });
+      batch.set(db.collection('notifications').doc(), {
+        recipientId: uid,
+        type: 'daily_tomorrow_plan_20h',
+        title: title.slice(0, 200),
+        message: message.slice(0, 2000),
+        entityType: 'task',
+        entityId: tomorrowKey,
+        readAt: null,
+        createdAt: FieldValue.serverTimestamp(),
+      });
+      await batch.commit();
+      notificationsCreated += 1;
+
+      if (userData.notificationPreferences?.webPush !== false) {
+        const tokensSnap = await db
+          .collection('deviceTokens')
+          .where('userId', '==', uid)
+          .where('enabled', '==', true)
+          .get();
+        const tokens = tokensSnap.docs
+          .map((d) => String(d.data().token || ''))
+          .filter((tok) => tok.length > 10 && !tok.startsWith('browser_webpush_'));
+        if (tokens.length > 0) {
+          const res = await messaging.sendEachForMulticast({
+            tokens,
+            notification: {
+              title,
+              body: message,
+            },
+            data: {
+              route: '/taches/nouvelle?date=demain',
+              localDate: todayKey,
+            },
+          });
+          pushSentCount += res.successCount;
+        }
+      }
+    }
+
+    await db.collection('auditLogs').add({
+      actorUid: 'system_scheduler',
+      actorName: 'Planificateur Cloud (20h00 Planification demain)',
+      action: 'daily_20h_tomorrow_plan_reminders_run',
+      entityType: 'reminder',
+      entityId: `p20_${todayKey}`,
+      timestamp: FieldValue.serverTimestamp(),
+      metadata: {
+        localDate: todayKey,
+        tomorrowKey,
+        timezone: timeZone,
+        notificationsCreated,
+        pushSentCount,
+      },
+    });
+
+    logger.info('Rappels quotidiens 20h00 planification demain exécutés', {
+      todayKey,
+      tomorrowKey,
       notificationsCreated,
       pushSentCount,
     });

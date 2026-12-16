@@ -7,6 +7,7 @@ import { updateOrganizationSettings } from '../../services/auth/authService';
 import {
   runDailyCheckin15h30NotificationCycle,
   runManualDailyReminders,
+  runTomorrowPlanning20hNotificationCycle,
   runUnsettledTasks21hNotificationCycle,
 } from '../../services/notifications/notificationService';
 import { getTodayDoualaISO } from '../../utils/dateUtils';
@@ -37,6 +38,7 @@ export function AdminSettingsPage() {
   const [weeklyReportTime, setWeeklyReportTime] = useState(orgSettings.weeklyReportTime);
   const [saving, setSaving] = useState(false);
   const [runningReminder, setRunningReminder] = useState(false);
+  const [runningTomorrowPlanReminder, setRunningTomorrowPlanReminder] = useState(false);
   const [runningCheckinReminder, setRunningCheckinReminder] = useState(false);
   const [runningUnsettledReminder, setRunningUnsettledReminder] = useState(false);
 
@@ -155,6 +157,33 @@ export function AdminSettingsPage() {
     }
   };
 
+  const handleRunTomorrowPlanReminders = async () => {
+    if (!profile) return;
+    setRunningTomorrowPlanReminder(true);
+    try {
+      const mergedMap = new Map(publishedTasks.map((t) => [t.id, t]));
+      myTasks.forEach((t) => mergedMap.set(t.id, t));
+      const res = await runTomorrowPlanning20hNotificationCycle({
+        tasks: Array.from(mergedMap.values()),
+        directoryUsers: teamDirectory,
+        actorUid: profile.uid,
+        isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+        isManual: true,
+      });
+      showToast(
+        `Notification 20h00 (tâches de demain) envoyée : ${res.sentRecipients} collaborateur(s) notifié(s).`,
+        'info'
+      );
+    } catch (err) {
+      showToast(
+        err instanceof Error ? err.message : 'Erreur d’envoi du rappel 20h00',
+        'error'
+      );
+    } finally {
+      setRunningTomorrowPlanReminder(false);
+    }
+  };
+
   return (
     <div className="max-w-3xl space-y-6">
       <div>
@@ -214,7 +243,7 @@ export function AdminSettingsPage() {
           </div>
           <div>
             <label htmlFor="org-rem" className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5">
-              Rappel échéances (20h00)
+              Planif. lendemain (20h00)
             </label>
             <input
               id="org-rem"
@@ -353,29 +382,40 @@ export function AdminSettingsPage() {
         </button>
       </section>
 
-      {/* Manual idempotent daily reminder trigger */}
-      <section className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-6 space-y-3">
+      {/* Manual idempotent daily reminder trigger (20h00 : tâches du lendemain + échéances) */}
+      <section className="bg-white dark:bg-[#111C2E] border-2 border-[#3578C8]/25 dark:border-blue-900/60 rounded-lg p-6 space-y-3">
         <div className="flex items-center gap-2">
           <BellRing className="w-4 h-4 text-[#3578C8] dark:text-blue-400" />
           <h2 className="text-sm font-bold text-[#172D4D] dark:text-slate-100">
-            Rappels d’échéances quotidiens (20h00 Africa/Douala)
+            Rappels du soir 20h00 — Planification du lendemain & échéances ({timezone})
           </h2>
         </div>
         <p className="text-xs text-[#667085] dark:text-slate-400 leading-relaxed">
-          La fonction Cloud Functions v2 planifiée (<code className="font-mono-num">functions/src/reminders/dailyReminder.ts</code>)
-          rappelle les tâches en retard ou à échéance le jour même.
-          Vous pouvez également déclencher un cycle manuel idempotent ci-dessous (protégé par la collection{' '}
-          <code className="font-mono-num">reminderDeliveries</code>).
+          Chaque soir à <strong>{reminderTime}</strong>, chaque collaborateur actif reçoit une notification
+          l’invitant à <strong>noter ses tâches à faire le lendemain</strong> (et les tâches en retard ou
+          à échéance du jour sont rappelées via Cloud Functions). Protégé contre les doublons par{' '}
+          <code className="font-mono-num">reminderDeliveries</code>.
         </p>
-        <button
-          type="button"
-          disabled={runningReminder}
-          onClick={handleRunReminders}
-          className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#EAF2FC] dark:bg-[#172A45] text-[#172D4D] dark:text-slate-100 border border-[#3578C8]/30 dark:border-blue-500/40 rounded-lg hover:bg-[#dcebfa] dark:hover:bg-[#1e3658] cursor-pointer disabled:opacity-50"
-        >
-          {runningReminder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-          Déclencher un contrôle de rappel d’échéances maintenant
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            disabled={runningTomorrowPlanReminder}
+            onClick={handleRunTomorrowPlanReminders}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#3578C8] text-white rounded-lg hover:bg-[#2a63a8] cursor-pointer disabled:opacity-50"
+          >
+            {runningTomorrowPlanReminder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            Tester la notification 20h00 (Tâches de demain)
+          </button>
+          <button
+            type="button"
+            disabled={runningReminder}
+            onClick={handleRunReminders}
+            className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold bg-[#EAF2FC] dark:bg-[#172A45] text-[#172D4D] dark:text-slate-100 border border-[#3578C8]/30 dark:border-blue-500/40 rounded-lg hover:bg-[#dcebfa] dark:hover:bg-[#1e3658] cursor-pointer disabled:opacity-50"
+          >
+            {runningReminder && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+            Déclencher le rappel d’échéances
+          </button>
+        </div>
       </section>
     </div>
   );

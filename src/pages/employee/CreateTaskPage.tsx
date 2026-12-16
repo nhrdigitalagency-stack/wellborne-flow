@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, Loader2, Plus, Trash2, UserCheck } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+import { ArrowLeft, CalendarPlus, Loader2, Plus, Trash2, UserCheck } from 'lucide-react';
 import { ClientSelectorField } from '../../components/tasks/ClientSelectorField';
 import { LabelManagerModal, TaskLabelSelector } from '../../components/tasks/TaskLabels';
 import { TaskAttachments, type TaskAttachmentItem } from '../../components/tasks/TaskAttachments';
@@ -10,7 +10,7 @@ import { useWorkspace } from '../../context/WorkspaceContext';
 import { generateStructuredTaskCode } from '../../services/clients/clientService';
 import { createPersonalTask } from '../../services/tasks/taskService';
 import type { PublicationStatus, TaskPriority } from '../../types';
-import { addDaysISO, getTodayDoualaISO } from '../../utils/dateUtils';
+import { addDaysISO, formatDateFR, getTodayDoualaISO } from '../../utils/dateUtils';
 import { PRIORITY_LABELS, ROLE_LABELS, TASK_CATEGORIES } from '../../utils/taskUtils';
 
 interface StepDraft {
@@ -24,8 +24,21 @@ export function CreateTaskPage() {
   const { teamDirectory } = useWorkspace();
   const { showToast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
 
   const today = getTodayDoualaISO();
+  const tomorrowISO = addDaysISO(today, 1);
+  const requestedPlanned = searchParams.get('planned');
+  const isTomorrowPreset =
+    searchParams.get('date') === 'demain' ||
+    (Boolean(requestedPlanned) && /^\d{4}-\d{2}-\d{2}$/.test(requestedPlanned!));
+  const initialPlanDate =
+    searchParams.get('date') === 'demain'
+      ? tomorrowISO
+      : requestedPlanned && /^\d{4}-\d{2}-\d{2}$/.test(requestedPlanned)
+      ? requestedPlanned
+      : today;
+
   const isManagerOrAdmin = profile?.role === 'manager' || profile?.role === 'admin';
 
   const [title, setTitle] = useState('');
@@ -34,14 +47,16 @@ export function CreateTaskPage() {
   const [clientName, setClientName] = useState<string | null>(null);
   const [clientCode, setClientCode] = useState<string | null>(null);
   const [taskCode, setTaskCode] = useState(() =>
-    generateStructuredTaskCode({ prefix: 'WB', dateISO: today })
+    generateStructuredTaskCode({ prefix: 'WB', dateISO: initialPlanDate })
   );
   const [attributionMode, setAttributionMode] = useState<'self' | 'collaborator'>('self');
   const [assigneeUid, setAssigneeUid] = useState<string>('');
 
-  const [startAt, setStartAt] = useState(today);
-  const [plannedDate, setPlannedDate] = useState(today);
-  const [dueAt, setDueAt] = useState(addDaysISO(today, 3));
+  const [startAt, setStartAt] = useState(initialPlanDate);
+  const [plannedDate, setPlannedDate] = useState(initialPlanDate);
+  const [dueAt, setDueAt] = useState(
+    isTomorrowPreset ? initialPlanDate : addDaysISO(today, 3)
+  );
   const [priority, setPriority] = useState<TaskPriority>('normal');
   const [category, setCategory] = useState(TASK_CATEGORIES[0]);
   const [selectedLabelIds, setSelectedLabelIds] = useState<string[]>([]);
@@ -179,6 +194,16 @@ export function CreateTaskPage() {
           Charger le modèle d’exemple
         </button>
       </div>
+
+      {isTomorrowPreset && (
+        <div className="px-4 py-3 bg-[#EAF2FC] dark:bg-[#132238] border border-[#3578C8]/30 dark:border-blue-500/30 rounded-lg flex items-center gap-3 text-xs text-[#172D4D] dark:text-slate-200">
+          <CalendarPlus className="w-4 h-4 text-[#3578C8] dark:text-blue-400 shrink-0" />
+          <span>
+            <strong>Planification du lendemain ({formatDateFR(initialPlanDate)}) :</strong>{' '}
+            les dates sont pré-remplies pour noter vos tâches à réaliser demain.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div

@@ -19,6 +19,7 @@ setGlobalOptions({
 export {
   sendDailyCheckin15h30Reminders,
   sendDailyEveningReminders,
+  sendDailyTomorrowPlan20hReminders,
   sendDailyUnsettled21hReminders,
 } from './reminders/dailyReminder';
 export { generateWeeklyReports } from './reports/weeklyReport';

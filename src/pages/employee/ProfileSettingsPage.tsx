@@ -312,7 +312,7 @@ export function ProfileSettingsPage({ initialTab = 'profile' }: { initialTab?: '
               { key: 'inApp', label: 'Notifications internes dans l’application' },
               {
                 key: 'dailyReminder',
-                label: 'Rappel quotidien des tâches non terminées (20h00 Africa/Douala)',
+                label: 'Rappels quotidiens (bilan 15h30, tâches de demain 20h00, contrôle 21h00)',
               },
               {
                 key: 'missionEvents',

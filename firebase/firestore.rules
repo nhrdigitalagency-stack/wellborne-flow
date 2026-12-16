@@ -335,7 +335,7 @@ service cloud.firestore {
         'mission_assigned', 'mission_accepted', 'mission_rejected',
         'task_assigned', 'task_due_soon', 'task_overdue', 'comment_added',
         'work_submitted', 'work_approved', 'changes_requested',
-        'daily_reminder', 'daily_checkin_15h30', 'account_activated',
+        'daily_reminder', 'daily_checkin_15h30', 'daily_tomorrow_plan_20h', 'account_activated',
         'task_first_validated', 'task_final_validated',
         'task_settlement_updated', 'unsettled_tasks_21h'
       ] &&
@@ -408,7 +408,7 @@ service cloud.firestore {
       isValidId(data.userId) &&
       isValidId(data.taskId) &&
       data.localDate is string && data.localDate.size() == 10 && data.localDate.matches('^\\d{4}-\\d{2}-\\d{2}$') &&
-      data.reminderType in ['daily_20h', 'manual_admin', 'daily_21h_unsettled', 'manual_21h_unsettled', 'daily_15h30_checkin', 'manual_15h30_checkin'] &&
+      data.reminderType in ['daily_20h', 'manual_admin', 'daily_21h_unsettled', 'manual_21h_unsettled', 'daily_15h30_checkin', 'manual_15h30_checkin', 'daily_20h_tomorrow_plan', 'manual_20h_tomorrow_plan'] &&
       data.sentAt is timestamp;
     }
 
@@ -1051,7 +1051,7 @@ service cloud.firestore {
         (
           isAdmin() ||
           (isActiveUser() && incoming().userId == request.auth.uid &&
-            incoming().reminderType in ['daily_21h_unsettled', 'daily_15h30_checkin'])
+            incoming().reminderType in ['daily_21h_unsettled', 'daily_15h30_checkin', 'daily_20h_tomorrow_plan'])
         );
 
       allow update: if false;

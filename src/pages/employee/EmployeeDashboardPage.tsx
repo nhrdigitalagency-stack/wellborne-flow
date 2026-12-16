@@ -15,6 +15,7 @@ import {
 import {
   ArrowRight,
   CalendarClock,
+  CalendarPlus,
   CheckCircle2,
   ClipboardEdit,
   LayoutGrid,
@@ -47,6 +48,7 @@ import {
   submitTaskFirstValidation,
   updatePersonalTaskDetails,
 } from '../../services/tasks/taskService';
+import { countUserTasksPlannedForDate } from '../../services/notifications/notificationService';
 import type { Task } from '../../types';
 import {
   DashboardPresetId,
@@ -65,7 +67,9 @@ import {
   addDaysISO,
   formatDateFR,
   formatTimestampFR,
+  getCurrentTimeDouala,
   getTodayDoualaISO,
+  isAfterOrEqualLocalTime,
   isTaskOverdue,
   isTaskScheduledForToday,
   timestampToDoualaISO,
@@ -106,12 +110,21 @@ export function EmployeeDashboardPage() {
   } = useWorkspace();
   const navigate = useNavigate();
   const todayISO = getTodayDoualaISO();
+  const tomorrowISO = addDaysISO(todayISO, 1);
   const todayReportSubmitted = useMemo(
     () => myDailyWorkReports.some((r) => r.localDate === todayISO),
     [myDailyWorkReports, todayISO]
   );
 
   const uid = profile?.uid || '';
+  const tomorrowTasksCount = useMemo(
+    () => (uid ? countUserTasksPlannedForDate(myTasks, uid, tomorrowISO) : 0),
+    [myTasks, uid, tomorrowISO]
+  );
+  const isEveningTomorrowPlanWindow = isAfterOrEqualLocalTime(
+    getCurrentTimeDouala(),
+    orgSettings.reminderTime || '20:00'
+  );
   const [dashboardConfig, setDashboardConfig] = useState<EmployeeDashboardConfig>(() =>
     uid ? loadEmployeeDashboardConfig(uid) : createDefaultDashboardConfig()
   );
@@ -704,6 +717,32 @@ export function EmployeeDashboardPage() {
             className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] rounded-lg whitespace-nowrap shrink-0"
           >
             Faire mon bilan du jour
+            <ArrowRight className="w-3.5 h-3.5" />
+          </Link>
+        </div>
+      )}
+
+      {/* Bandeau planification du lendemain à partir de 20h00 */}
+      {isEveningTomorrowPlanWindow && tomorrowTasksCount === 0 && (
+        <div className="px-4 py-3.5 bg-white dark:bg-[#111C2E] border border-[#3578C8]/30 dark:border-blue-500/30 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start sm:items-center gap-3">
+            <div className="w-9 h-9 rounded-lg bg-[#EAF2FC] dark:bg-[#172A45] text-[#3578C8] dark:text-blue-400 flex items-center justify-center shrink-0">
+              <CalendarPlus className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-sm font-bold text-[#172D4D] dark:text-slate-100">
+                Préparer vos tâches de demain ({orgSettings.reminderTime || '20:00'})
+              </p>
+              <p className="text-xs text-[#667085] dark:text-slate-400">
+                Aucune tâche n’est encore notée pour demain ({formatDateFR(tomorrowISO)}). Prenez un moment pour planifier votre journée.
+              </p>
+            </div>
+          </div>
+          <Link
+            to="/taches/nouvelle?date=demain"
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#3578C8] hover:bg-[#2a63a8] rounded-lg whitespace-nowrap shrink-0"
+          >
+            Noter mes tâches de demain
             <ArrowRight className="w-3.5 h-3.5" />
           </Link>
         </div>

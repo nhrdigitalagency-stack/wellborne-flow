@@ -49,6 +49,7 @@ import {
   normalizeClientCode,
   suggestClientCode,
 } from '../src/services/clients/clientService';
+import { countUserTasksPlannedForDate } from '../src/services/notifications/notificationService';
 
 let passed = 0;
 let failed = 0;
@@ -1168,9 +1169,52 @@ runTest('Vérification statique des nouvelles règles Firestore (clients, bilans
   assert.match(rules, /function isValidDailyWorkReport\(data\)/);
   assert.match(rules, /'daily_15h30_checkin'/);
   assert.match(rules, /'manual_15h30_checkin'/);
+  assert.match(rules, /'daily_20h_tomorrow_plan'/);
+  assert.match(rules, /'manual_20h_tomorrow_plan'/);
   assert.match(rules, /'task_assigned'/);
   assert.match(rules, /'daily_checkin_15h30'/);
+  assert.match(rules, /'daily_tomorrow_plan_20h'/);
   assert.match(rules, /isManager\(\) && exists\(\/databases\/\$\(database\)\/documents\/usersPublic\/\$\(incoming\(\)\.ownerId\)\)/);
+});
+
+runTest('Comptage des tâches planifiées pour le lendemain (rappel 20h00)', () => {
+  const makeTask = (overrides: Partial<Task>): Task => ({
+    id: 't',
+    title: 'Tâche',
+    description: '',
+    ownerId: 'u1',
+    ownerName: 'Alice Ndongo',
+    createdBy: 'u1',
+    creatorName: 'Alice Ndongo',
+    source: 'personal',
+    publicationStatus: 'published',
+    status: 'in_progress',
+    priority: 'normal',
+    category: 'Opérations',
+    startAt: '2026-12-16',
+    plannedDate: '2026-12-16',
+    dueAt: '2026-12-16',
+    progress: 10,
+    progressMode: 'manual',
+    subtaskCount: 0,
+    completedSubtaskCount: 0,
+    deletedAt: null,
+    createdAt: fakeTimestamp('2026-12-16'),
+    updatedAt: fakeTimestamp('2026-12-16'),
+    ...overrides,
+  });
+
+  const tomorrowISO = addDaysISO('2026-12-16', 1); // 2026-12-17
+  const tPlannedTomorrow = makeTask({ id: 't1', ownerId: 'u1', plannedDate: tomorrowISO, startAt: '2026-12-16', dueAt: '2026-12-18' });
+  const tDueTomorrow = makeTask({ id: 't2', ownerId: 'u1', plannedDate: '2026-12-16', startAt: '2026-12-16', dueAt: tomorrowISO });
+  const tCancelled = makeTask({ id: 't3', ownerId: 'u1', plannedDate: tomorrowISO, status: 'cancelled' });
+  const tOtherUser = makeTask({ id: 't4', ownerId: 'u2', plannedDate: tomorrowISO });
+  const tTodayOnly = makeTask({ id: 't5', ownerId: 'u1', plannedDate: '2026-12-16', startAt: '2026-12-16', dueAt: '2026-12-16' });
+
+  const all = [tPlannedTomorrow, tDueTomorrow, tCancelled, tOtherUser, tTodayOnly];
+  assert.equal(countUserTasksPlannedForDate(all, 'u1', tomorrowISO), 2);
+  assert.equal(countUserTasksPlannedForDate(all, 'u2', tomorrowISO), 1);
+  assert.equal(countUserTasksPlannedForDate(all, 'u3', tomorrowISO), 0);
 });
 
 console.log(`\nRésultat : ${passed} réussi(s), ${failed} échoué(s)\n`);
