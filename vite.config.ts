@@ -28,10 +28,35 @@ export default defineConfig(() => {
           theme_color: '#172D4D',
           background_color: '#F4F6FA',
           display: 'standalone',
+          display_override: ['window-controls-overlay', 'standalone', 'minimal-ui'],
           start_url: '/',
           scope: '/',
           lang: 'fr',
-          orientation: 'portrait-primary',
+          orientation: 'any',
+          categories: ['business', 'productivity'],
+          shortcuts: [
+            {
+              name: 'Nouvelle tâche',
+              short_name: 'Tâche',
+              description: 'Créer et planifier une tâche',
+              url: '/taches/nouvelle',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Bilan journalier 15h30',
+              short_name: 'Bilan',
+              description: 'Saisir le bilan concret des travaux du jour',
+              url: '/bilan-journalier',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+            {
+              name: 'Messagerie interne',
+              short_name: 'Messages',
+              description: 'Ouvrir les discussions de l’équipe',
+              url: '/messagerie',
+              icons: [{ src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png' }],
+            },
+          ],
           icons: [
             {
               src: '/pwa-192x192.png',

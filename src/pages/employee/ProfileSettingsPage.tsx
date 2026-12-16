@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Moon, Save, Shield, Sun } from 'lucide-react';
+import { PWAInstallButton } from '../../components/pwa/PWAInstallButton';
 import { UserAvatar } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
@@ -348,6 +349,8 @@ export function ProfileSettingsPage({ initialTab = 'profile' }: { initialTab?: '
           </button>
         </div>
       </form>
+
+      <PWAInstallButton variant="card" />
 
       {/* Password Change (only for email/password accounts) */}
       {isPasswordProvider && (
