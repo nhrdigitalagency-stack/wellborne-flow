@@ -1,7 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Bell, BellRing, CheckCheck, ExternalLink, Volume2, VolumeX } from 'lucide-react';
-import { resolveNotificationRoute } from '../../components/notifications/WhatsAppNotificationCenter';
+import { BellRing, CheckCheck, ExternalLink, Volume2, VolumeX } from 'lucide-react';
+import {
+  getNotificationVisualStyle,
+  resolveNotificationRoute,
+} from '../../components/notifications/WhatsAppNotificationCenter';
 import { EmptyState, TableSkeleton } from '../../components/ui/Primitives';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
@@ -174,27 +177,32 @@ export function NotificationsPage() {
         <div className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg divide-y divide-slate-100 dark:divide-slate-800">
           {filtered.map((n) => {
             const unread = !n.readAt;
+            const style = getNotificationVisualStyle(n.type, 'notification');
+            const ItemIcon = style.Icon;
             return (
               <div
                 key={n.id}
-                className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${
-                  unread ? 'bg-[#EAF2FC]/45 dark:bg-[#172A45]/60' : 'bg-white dark:bg-[#111C2E]'
+                className={`p-4 sm:p-5 flex flex-col sm:flex-row sm:items-start justify-between gap-3 ${style.listBorderAccent} ${
+                  unread ? style.listUnreadBg : 'bg-white dark:bg-[#111C2E]'
                 }`}
               >
                 <div className="flex items-start gap-3 min-w-0 flex-1">
-                  <Bell
+                  <ItemIcon
                     className={`w-4 h-4 shrink-0 mt-1 ${
-                      unread
-                        ? 'text-[#3578C8] dark:text-blue-400'
-                        : 'text-[#667085] dark:text-slate-400'
+                      unread ? style.listIconColor : 'text-[#667085] dark:text-slate-400'
                     }`}
                   />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold ${style.listBadgeClasses}`}
+                      >
+                        {style.badge}
+                      </span>
                       <p className="text-sm font-semibold text-[#172D4D] dark:text-slate-100">{n.title}</p>
                       {unread && (
                         <span className="text-[11px] font-semibold text-[#3578C8] dark:text-blue-400">
-                          Non lue
+                          · Non lue
                         </span>
                       )}
                     </div>

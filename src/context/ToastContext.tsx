@@ -42,7 +42,13 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           <div
             key={toast.id}
             role="status"
-            className="flex items-start gap-3 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700 rounded-lg px-4 py-3 shadow-md text-sm text-[#172D4D] dark:text-slate-100"
+            className={`flex items-start gap-3 bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700 border-l-4 ${
+              toast.kind === 'success'
+                ? 'border-l-[#16A36A]'
+                : toast.kind === 'error'
+                ? 'border-l-[#DC4545]'
+                : 'border-l-[#3578C8]'
+            } rounded-lg px-4 py-3 shadow-md text-sm text-[#172D4D] dark:text-slate-100`}
           >
             {toast.kind === 'success' && (
               <CheckCircle2 className="w-4 h-4 text-[#16A36A] dark:text-emerald-400 shrink-0 mt-0.5" />

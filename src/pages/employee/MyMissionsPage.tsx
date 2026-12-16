@@ -154,10 +154,22 @@ export function MyMissionsPage() {
           {filtered.map((assignment) => {
             const mission = missionMap.get(assignment.missionId);
             const isBusy = busyId === assignment.id;
+            const acceptanceBorder =
+              assignment.acceptanceStatus === 'accepted'
+                ? 'border-l-4 border-l-[#16A36A]'
+                : assignment.acceptanceStatus === 'rejected'
+                ? 'border-l-4 border-l-[#DC4545]'
+                : 'border-l-4 border-l-[#2563EB]';
+            const acceptanceBadgeClass =
+              assignment.acceptanceStatus === 'accepted'
+                ? 'bg-emerald-50 text-[#16A36A] dark:bg-emerald-950/60 dark:text-emerald-300'
+                : assignment.acceptanceStatus === 'rejected'
+                ? 'bg-red-50 text-[#DC4545] dark:bg-red-950/60 dark:text-red-300'
+                : 'bg-blue-50 text-[#2563EB] dark:bg-blue-950/60 dark:text-blue-300';
             return (
               <article
                 key={assignment.id}
-                className="bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 rounded-lg p-5 space-y-4"
+                className={`bg-white dark:bg-[#111C2E] border border-slate-200 dark:border-slate-700/80 ${acceptanceBorder} rounded-lg p-5 space-y-4`}
               >
                 <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
                   <div className="space-y-1.5 min-w-0 flex-1">
@@ -180,7 +192,7 @@ export function MyMissionsPage() {
                       )}
                       <PriorityLabel priority={assignment.priority} />
                       <span aria-hidden="true">·</span>
-                      <span className="font-medium text-[#172D4D] dark:text-slate-200">
+                      <span className={`px-2 py-0.5 rounded font-semibold ${acceptanceBadgeClass}`}>
                         {ACCEPTANCE_LABELS[assignment.acceptanceStatus]}
                       </span>
                       {assignment.acceptanceStatus === 'accepted' && (
