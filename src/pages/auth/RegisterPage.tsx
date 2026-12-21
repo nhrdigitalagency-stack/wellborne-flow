@@ -64,13 +64,20 @@ export function RegisterPage() {
     setGoogleSubmitting(true);
     try {
       const profile = await loginWithGoogle();
+      if (!profile) {
+        // Redirection Google déclenchée automatiquement
+        return;
+      }
       if (profile.accountStatus === 'active') {
         navigate(getDefaultRouteForRole(profile.role), { replace: true });
       } else {
         navigate('/compte-en-attente', { replace: true });
       }
     } catch (err) {
-      setError(translateFirebaseAuthError(err));
+      const code = (err as { code?: string })?.code || '';
+      if (code !== 'auth/cancelled-popup-request') {
+        setError(translateFirebaseAuthError(err));
+      }
     } finally {
       setGoogleSubmitting(false);
     }

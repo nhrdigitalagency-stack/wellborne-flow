@@ -1,6 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Clock, ShieldAlert } from 'lucide-react';
+import { Clock, RefreshCw, ShieldAlert } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { getDefaultRouteForRole } from '../../routes/ProtectedRoute';
 import { logoutUser } from '../../services/auth/authService';
@@ -8,8 +8,10 @@ import { clearPendingAuthRedirect, getRestorableRoute } from '../../utils/routeP
 import { AuthShell } from './AuthShell';
 
 export function PendingAccountPage() {
-  const { firebaseUser, emailVerified, profile } = useAuth();
+  const { firebaseUser, emailVerified, profile, refreshAuthUser } = useAuth();
   const navigate = useNavigate();
+  const [checking, setChecking] = useState(false);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!firebaseUser) return;
@@ -29,6 +31,21 @@ export function PendingAccountPage() {
   const handleLogout = async () => {
     await logoutUser();
     navigate('/connexion', { replace: true });
+  };
+
+  const handleRecheck = async () => {
+    setStatusMessage(null);
+    setChecking(true);
+    try {
+      await refreshAuthUser();
+      setStatusMessage(
+        'Votre compte est encore en attente d’activation par un administrateur. Demandez-lui de vous activer dans Utilisateurs & Rôles.'
+      );
+    } catch {
+      setStatusMessage('Vérification temporairement impossible. Réessayez dans un instant.');
+    } finally {
+      setChecking(false);
+    }
   };
 
   return (
@@ -93,13 +110,32 @@ export function PendingAccountPage() {
         </dl>
       )}
 
-      <button
-        type="button"
-        onClick={handleLogout}
-        className="w-full py-2.5 px-4 bg-[#172D4D] dark:bg-[#3578C8] hover:bg-[#1e3a63] dark:hover:bg-[#2a63a8] text-white text-sm font-semibold rounded-lg cursor-pointer"
-      >
-        Se déconnecter
-      </button>
+      {statusMessage && !isSuspended && (
+        <div className="mb-4 p-3 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-900 dark:text-amber-200">
+          {statusMessage}
+        </div>
+      )}
+
+      <div className="space-y-2.5">
+        {!isSuspended && (
+          <button
+            type="button"
+            disabled={checking}
+            onClick={() => void handleRecheck()}
+            className="w-full py-2.5 px-4 bg-[#3578C8] hover:bg-[#2a63a8] text-white text-sm font-semibold rounded-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
+          >
+            <RefreshCw className={`w-4 h-4 ${checking ? 'animate-spin' : ''}`} />
+            <span>{checking ? 'Vérification…' : 'Vérifier si mon compte est activé'}</span>
+          </button>
+        )}
+        <button
+          type="button"
+          onClick={handleLogout}
+          className="w-full py-2.5 px-4 bg-[#172D4D] dark:bg-slate-800 hover:bg-[#1e3a63] dark:hover:bg-slate-700 text-white text-sm font-semibold rounded-lg cursor-pointer"
+        >
+          Se déconnecter
+        </button>
+      </div>
     </AuthShell>
   );
 }

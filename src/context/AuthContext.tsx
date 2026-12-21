@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useS
 import { onIdTokenChanged, type User } from 'firebase/auth';
 import { doc, onSnapshot } from 'firebase/firestore';
 import {
+  consumeGoogleRedirectResult,
   DEFAULT_ORG_SETTINGS,
   ensureUserDocuments,
   subscribeOrganizationSettings,
@@ -75,6 +76,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     let currentUid: string | null = null;
     let activeRun = 0;
     let disposed = false;
+
+    void consumeGoogleRedirectResult();
 
     const unsubAuth = onIdTokenChanged(auth, async (user) => {
       const runId = ++activeRun;

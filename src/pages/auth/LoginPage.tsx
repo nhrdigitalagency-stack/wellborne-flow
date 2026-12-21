@@ -73,6 +73,10 @@ export function LoginPage() {
     setGoogleSubmitting(true);
     try {
       const userProfile = await loginWithGoogle();
+      if (!userProfile) {
+        // Redirection Google déclenchée automatiquement (navigateur avec pop-up bloquée)
+        return;
+      }
       if (userProfile.accountStatus === 'active') {
         const target = getRestorableRoute(userProfile.uid, stateFrom) || getDefaultRouteForRole(userProfile.role);
         clearPendingAuthRedirect();
@@ -81,7 +85,10 @@ export function LoginPage() {
         navigate('/compte-en-attente', { replace: true });
       }
     } catch (err) {
-      setError(translateFirebaseAuthError(err));
+      const code = (err as { code?: string })?.code || '';
+      if (code !== 'auth/cancelled-popup-request') {
+        setError(translateFirebaseAuthError(err));
+      }
     } finally {
       setGoogleSubmitting(false);
     }

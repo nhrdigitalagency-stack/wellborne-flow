@@ -1,9 +1,11 @@
 import {
   createUserWithEmailAndPassword,
+  getRedirectResult,
   sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   updatePassword,
   updateProfile,
@@ -82,13 +84,29 @@ export function translateFirebaseAuthError(error: unknown): string {
     case 'auth/too-many-requests':
       return 'Trop de tentatives. Veuillez patienter quelques minutes avant de réessayer.';
     case 'auth/popup-closed-by-user':
-      return 'La fenêtre de connexion Google a été fermée avant la fin de l’opération.';
+      return 'La fenêtre de connexion Google a été fermée avant la fin de l’opération. Réessayez sans fermer la fenêtre.';
     case 'auth/popup-blocked':
-      return 'Votre navigateur a bloqué la fenêtre de connexion Google. Veuillez autoriser les fenêtres contextuelles.';
+      return 'Votre navigateur a bloqué la fenêtre de connexion Google. Autorisez les pop-ups ou utilisez la redirection automatique.';
+    case 'auth/cancelled-popup-request':
+      return 'Une autre fenêtre de connexion Google était déjà en cours. Veuillez réessayer.';
+    case 'auth/unauthorized-domain':
+      return 'Ce domaine n’est pas encore autorisé pour la connexion Google. L’administrateur doit l’ajouter dans Firebase Console → Authentication → Settings → Domaines autorisés.';
+    case 'auth/account-exists-with-different-credential':
+      return 'Cette adresse e-mail existe déjà avec une autre méthode de connexion (e-mail / mot de passe). Connectez-vous avec votre mot de passe.';
+    case 'auth/user-disabled':
+      return 'Ce compte a été désactivé dans Firebase Authentication. Contactez votre administrateur.';
+    case 'auth/network-request-failed':
+      return 'Connexion réseau interrompue pendant l’authentification Google. Vérifiez votre connexion Internet et réessayez.';
+    case 'auth/web-storage-unsupported':
+      return 'Le stockage du navigateur (cookies/IndexedDB) est bloqué. Désactivez le blocage strict ou quittez la navigation privée.';
+    case 'auth/operation-not-supported-in-this-environment':
+      return 'Cet environnement bloque la fenêtre pop-up Google. Ouverture par redirection ou dans un navigateur standard recommandée.';
     case 'auth/operation-not-allowed':
-      return 'La connexion par e-mail/mot de passe n’est pas encore activée dans la console Firebase. Utilisez « Continuer avec Google » ou activez le fournisseur E-mail/Mot de passe dans Firebase Authentication.';
+      return 'Ce mode de connexion n’est pas activé dans la console Firebase (Authentication → Sign-in method).';
     case 'auth/requires-recent-login':
       return 'Par sécurité, veuillez vous reconnecter récemment avant de modifier votre mot de passe.';
+    case 'auth/internal-error':
+      return 'Erreur temporaire du service Google. Vérifiez la connexion Internet ou réessayez dans quelques instants.';
     default:
       return error instanceof Error ? error.message : 'Une erreur d’authentification est survenue.';
   }
@@ -120,6 +138,21 @@ type EnsureUserOverrides = {
 const pendingEnsureByUid = new Map<string, Promise<UserPrivate>>();
 const pendingRegistrationOverrides = new Map<string, EnsureUserOverrides>();
 
+function isPermissionError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'permission-denied') return true;
+  const msg = (error as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.toLowerCase().includes('permission');
+}
+
+function resolveFirebaseUserEmail(firebaseUser: User): string {
+  const direct = (firebaseUser.email || '').trim();
+  if (direct.length >= 3) return sanitizeText(direct, 254);
+  const fromProvider = firebaseUser.providerData?.find((p) => (p.email || '').trim().length >= 3)?.email;
+  return sanitizeText((fromProvider || '').trim(), 254);
+}
+
 /**
  * S'assure de manière idempotente et atomique que users/{uid}, usersPublic/{uid}
  * et (pour l'admin initial) organizationSettings/global existent dans Firestore.
@@ -130,7 +163,8 @@ export async function ensureUserDocuments(
   overrides?: EnsureUserOverrides
 ): Promise<UserPrivate> {
   const uid = firebaseUser.uid;
-  const emailKey = (firebaseUser.email || '').trim().toLowerCase();
+  const resolvedEmail = resolveFirebaseUserEmail(firebaseUser);
+  const emailKey = resolvedEmail.toLowerCase();
   const effectiveOverrides = overrides ?? pendingRegistrationOverrides.get(emailKey);
 
   const existingInFlight = pendingEnsureByUid.get(uid);
@@ -144,7 +178,16 @@ export async function ensureUserDocuments(
 
     let existingSnap;
     try {
-      existingSnap = await getDoc(userRef);
+      try {
+        existingSnap = await getDoc(userRef);
+      } catch (firstErr) {
+        if (isPermissionError(firstErr)) {
+          await firebaseUser.getIdToken(true).catch(() => undefined);
+          existingSnap = await getDoc(userRef);
+        } else {
+          throw firstErr;
+        }
+      }
     } catch (error) {
       if (isFirestoreOfflineOrUnavailable(error)) {
         throw error;
@@ -232,7 +275,7 @@ export async function ensureUserDocuments(
       uid,
       firstName,
       lastName,
-      email: sanitizeText(firebaseUser.email || '', 254),
+      email: resolvedEmail || `${uid}@wellborne.local`,
       role,
       position,
       department,
@@ -258,10 +301,10 @@ export async function ensureUserDocuments(
       updatedAt: now,
     };
 
-    try {
+    const commitUserDocs = async () => {
       const [srvUserSnap, srvPubSnap] = await Promise.all([
-        getDocFromServer(userRef),
-        getDocFromServer(publicRef),
+        getDocFromServer(userRef).catch(() => getDoc(userRef)),
+        getDocFromServer(publicRef).catch(() => getDoc(publicRef)),
       ]);
       const batch = writeBatch(db);
       let hasWrites = false;
@@ -275,6 +318,19 @@ export async function ensureUserDocuments(
       }
       if (hasWrites) {
         await batch.commit();
+      }
+    };
+
+    try {
+      try {
+        await commitUserDocs();
+      } catch (firstErr) {
+        if (isPermissionError(firstErr)) {
+          await firebaseUser.getIdToken(true).catch(() => undefined);
+          await commitUserDocs();
+        } else {
+          throw firstErr;
+        }
       }
     } catch (error) {
       if (isFirestoreOfflineOrUnavailable(error)) {
@@ -304,8 +360,15 @@ export async function ensureUserDocuments(
       }
     }
 
-    const createdSnap = await getDoc(userRef);
-    return createdSnap.data() as UserPrivate;
+    const createdSnap = await getDoc(userRef).catch(() => null);
+    if (createdSnap && createdSnap.exists()) {
+      return createdSnap.data() as UserPrivate;
+    }
+    return {
+      ...privatePayload,
+      createdAt: null as unknown as UserPrivate['createdAt'],
+      updatedAt: null as unknown as UserPrivate['updatedAt'],
+    };
   })();
 
   pendingEnsureByUid.set(uid, run);
@@ -316,9 +379,32 @@ export async function ensureUserDocuments(
   }
 }
 
-export async function loginWithGoogle(): Promise<UserPrivate> {
-  const result = await signInWithPopup(auth, googleProvider);
-  return ensureUserDocuments(result.user);
+export async function loginWithGoogle(): Promise<UserPrivate | null> {
+  try {
+    const result = await signInWithPopup(auth, googleProvider);
+    return await ensureUserDocuments(result.user);
+  } catch (error) {
+    const code = (error as { code?: string })?.code || '';
+    if (
+      code === 'auth/popup-blocked' ||
+      code === 'auth/operation-not-supported-in-this-environment'
+    ) {
+      await signInWithRedirect(auth, googleProvider);
+      return null;
+    }
+    throw error;
+  }
+}
+
+export async function consumeGoogleRedirectResult(): Promise<UserPrivate | null> {
+  try {
+    const result = await getRedirectResult(auth);
+    if (!result?.user) return null;
+    return await ensureUserDocuments(result.user);
+  } catch (error) {
+    console.warn('Retour redirection Google non finalisé :', error);
+    return null;
+  }
 }
 
 export async function loginWithEmail(email: string, password: string): Promise<UserPrivate> {
