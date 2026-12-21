@@ -481,6 +481,27 @@ export function MyTasksPage() {
                       {formatDateFR(task.dueAt)}
                     </span>
                   </div>
+                  {profile &&
+                    task.source !== 'mission' &&
+                    task.createdBy !== task.ownerId &&
+                    task.ownerId === profile.uid &&
+                    !['completed', 'cancelled'].includes(task.status) &&
+                    (task.acceptanceStatus === 'pending' ||
+                      (!task.acceptanceStatus && task.status === 'todo')) && (
+                      <button
+                        type="button"
+                        disabled={acceptingId === task.id}
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          void handleQuickAccept(task);
+                        }}
+                        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#16A36A] text-white rounded-md hover:bg-[#138a59] cursor-pointer disabled:opacity-50"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        {acceptingId === task.id ? 'Acceptation…' : 'Accepter la tâche'}
+                      </button>
+                    )}
                 </div>
               </Link>
             );
@@ -548,6 +569,27 @@ export function MyTasksPage() {
                             </div>
                           )}
                           <ProgressBar value={task.progress} overdue={overdue} />
+                          {profile &&
+                            task.source !== 'mission' &&
+                            task.createdBy !== task.ownerId &&
+                            task.ownerId === profile.uid &&
+                            !['completed', 'cancelled'].includes(task.status) &&
+                            (task.acceptanceStatus === 'pending' ||
+                              (!task.acceptanceStatus && task.status === 'todo')) && (
+                              <button
+                                type="button"
+                                disabled={acceptingId === task.id}
+                                onClick={(e) => {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  void handleQuickAccept(task);
+                                }}
+                                className="w-full inline-flex items-center justify-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-[#16A36A] text-white rounded-md hover:bg-[#138a59] cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3 h-3" />
+                                {acceptingId === task.id ? '…' : 'Accepter'}
+                              </button>
+                            )}
                         </Link>
                       );
                     })

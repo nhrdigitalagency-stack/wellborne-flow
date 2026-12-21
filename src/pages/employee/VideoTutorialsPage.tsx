@@ -787,7 +787,7 @@ export function VideoTutorialsPage() {
                     >
                       <div className="min-w-0 space-y-0.5">
                         <p className="text-xs text-[#667085] dark:text-slate-400 font-mono-num">
-                          0{idx + 1}. {scene.label} · {formatTimecode(startSec)}
+                          {String(idx + 1).padStart(2, '0')}. {scene.label} · {formatTimecode(startSec)}
                         </p>
                         <p className="text-sm font-semibold text-[#172D4D] dark:text-slate-100">
                           {scene.headline}

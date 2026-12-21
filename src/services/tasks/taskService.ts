@@ -25,6 +25,7 @@ import { clampManualProgress, computeAutoProgress, sanitizeText } from '../../ut
 import { recordAuditLog } from '../audit/auditService';
 import { generateStructuredTaskCode, normalizeClientCode } from '../clients/clientService';
 import {
+  auth,
   BOOTSTRAP_ADMIN_EMAIL,
   db,
   handleFirestoreError,
@@ -235,6 +236,14 @@ export async function createPersonalTask(
   }
 }
 
+function isPermissionDeniedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { code?: unknown }).code;
+  if (code === 'permission-denied') return true;
+  const msg = (error as { message?: unknown }).message;
+  return typeof msg === 'string' && msg.toLowerCase().includes('permission');
+}
+
 export async function acceptAssignedTask(actor: UserPrivate, task: Task): Promise<void> {
   if (task.ownerId !== actor.uid) {
     throw new Error('Seul le collaborateur destinataire peut accepter cette tâche.');
@@ -249,14 +258,25 @@ export async function acceptAssignedTask(actor: UserPrivate, task: Task): Promis
   const actorName = sanitizeText(`${actor.firstName} ${actor.lastName}`.trim(), 160) || 'Collaborateur';
   const nextStatus: TaskStatus = task.status === 'todo' ? 'in_progress' : task.status;
   const path = `tasks/${task.id}`;
-
-  try {
-    await updateDoc(doc(db, 'tasks', task.id), {
+  const writeAcceptance = () =>
+    updateDoc(doc(db, 'tasks', task.id), {
       acceptanceStatus: 'accepted',
       acceptedAt: serverTimestamp(),
       status: nextStatus,
       updatedAt: serverTimestamp(),
     });
+
+  try {
+    try {
+      await writeAcceptance();
+    } catch (firstErr) {
+      if (isPermissionDeniedError(firstErr) && auth.currentUser) {
+        await auth.currentUser.getIdToken(true);
+        await writeAcceptance();
+      } else {
+        throw firstErr;
+      }
+    }
 
     if (task.createdBy && task.createdBy !== actor.uid) {
       await createNotification({
@@ -300,15 +320,26 @@ export async function rejectAssignedTask(
 
   const actorName = sanitizeText(`${actor.firstName} ${actor.lastName}`.trim(), 160) || 'Collaborateur';
   const path = `tasks/${task.id}`;
-
-  try {
-    await updateDoc(doc(db, 'tasks', task.id), {
+  const writeRejection = () =>
+    updateDoc(doc(db, 'tasks', task.id), {
       acceptanceStatus: 'rejected',
       rejectedAt: serverTimestamp(),
       rejectionReason: cleanReason,
       status: 'blocked',
       updatedAt: serverTimestamp(),
     });
+
+  try {
+    try {
+      await writeRejection();
+    } catch (firstErr) {
+      if (isPermissionDeniedError(firstErr) && auth.currentUser) {
+        await auth.currentUser.getIdToken(true);
+        await writeRejection();
+      } else {
+        throw firstErr;
+      }
+    }
 
     if (task.createdBy && task.createdBy !== actor.uid) {
       await createNotification({
