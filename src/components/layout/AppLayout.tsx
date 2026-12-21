@@ -8,6 +8,7 @@ import {
   CheckSquare,
   ChevronLeft,
   ChevronRight,
+  Clapperboard,
   ClipboardCheck,
   ClipboardEdit,
   FilePlus2,
@@ -57,6 +58,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/messagerie': 'Messagerie interne',
   '/notifications': 'Centre de notifications',
   '/mes-rapports': 'Mes rapports',
+  '/tutoriels': 'Vidéos tutorielles',
   '/profil': 'Mon profil',
   '/parametres': 'Paramètres',
   '/responsable': 'Vue générale responsable',
@@ -113,6 +115,7 @@ export function AppLayout() {
       { to: '/messagerie', label: 'Messagerie', icon: MessageSquare, badge: undefined },
       { to: '/notifications', label: 'Notifications', icon: Bell, badge: unreadCount },
       { to: '/mes-rapports', label: 'Mes rapports', icon: BarChart3 },
+      { to: '/tutoriels', label: 'Vidéos tutorielles', icon: Clapperboard },
     ];
 
     const managerItems: NavItem[] = [

@@ -123,10 +123,11 @@ export function getNotificationVisualStyle(
         Icon: ClipboardEdit,
       };
     case 'mission_accepted':
+    case 'task_accepted':
       return {
-        badge: 'Mission acceptée',
+        badge: notificationType === 'task_accepted' ? 'Tâche acceptée' : 'Mission acceptée',
         accentBg: 'bg-[#16A36A]',
-        ctaLabel: 'Suivre la mission',
+        ctaLabel: notificationType === 'task_accepted' ? 'Voir la tâche' : 'Suivre la mission',
         popupSurface: 'bg-[#0D2A20] border-[#16A36A]/65 border-l-4 border-l-[#16A36A]',
         badgeTextColor: 'text-emerald-300',
         ctaBg: 'bg-[#16A36A] hover:bg-[#128455]',
@@ -137,9 +138,15 @@ export function getNotificationVisualStyle(
         Icon: CheckCircle2,
       };
     case 'mission_rejected':
+    case 'task_rejected':
     case 'changes_requested':
       return {
-        badge: notificationType === 'mission_rejected' ? 'Mission refusée' : 'Corrections demandées',
+        badge:
+          notificationType === 'mission_rejected'
+            ? 'Mission refusée'
+            : notificationType === 'task_rejected'
+            ? 'Tâche refusée'
+            : 'Corrections demandées',
         accentBg: 'bg-[#DC4545]',
         ctaLabel: 'Examiner',
         popupSurface: 'bg-[#2B1218] border-[#DC4545]/65 border-l-4 border-l-[#DC4545]',

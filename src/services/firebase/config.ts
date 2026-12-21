@@ -14,6 +14,9 @@ import {
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   type Firestore,
 } from 'firebase/firestore';
 import firebaseConfig from '../../../firebase-applet-config.json';
@@ -23,10 +26,37 @@ export const BOOTSTRAP_ADMIN_EMAIL = 'nhrdigitalagency@gmail.com';
 const app = initializeApp(firebaseConfig);
 
 function createFirestoreInstance(): Firestore {
+  const canUsePersistentCache =
+    typeof window !== 'undefined' && typeof indexedDB !== 'undefined';
+
+  // Long-polling forcé : évite les échecs WebChannel initiaux (`[code=unavailable]`)
+  // derrière les proxies, iframes et réseaux mobiles instables.
+  if (canUsePersistentCache) {
+    try {
+      return initializeFirestore(
+        app,
+        {
+          experimentalForceLongPolling: true,
+          ignoreUndefinedProperties: true,
+          localCache: persistentLocalCache({
+            tabManager: persistentMultipleTabManager(),
+          }),
+        },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      // Fallback mémoire si IndexedDB est bloqué (ex: navigation privée / iframe restreinte)
+    }
+  }
+
   try {
     return initializeFirestore(
       app,
-      { experimentalAutoDetectLongPolling: true },
+      {
+        experimentalForceLongPolling: true,
+        ignoreUndefinedProperties: true,
+        localCache: memoryLocalCache(),
+      },
       firebaseConfig.firestoreDatabaseId
     );
   } catch {
@@ -125,13 +155,43 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+export function isFirestoreOfflineOrUnavailable(error: unknown): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  if (!error) return false;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const message =
+    error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    code === 'auth/network-request-failed' ||
+    message.includes('client is offline') ||
+    message.includes('could not reach cloud firestore backend') ||
+    message.includes('auth/network-request-failed') ||
+    message.includes('network-request-failed') ||
+    message.includes('network error') ||
+    message.includes('failed to fetch')
+  );
+}
+
 export async function testConnection(): Promise<boolean> {
+  if (typeof window === 'undefined') {
+    return true;
+  }
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Veuillez vérifier votre configuration Firebase : le client Firestore est hors ligne.');
+    if (isFirestoreOfflineOrUnavailable(error)) {
+      console.warn(
+        'Connexion Cloud Firestore temporairement indisponible : mode hors ligne actif jusqu’au rétablissement du réseau.'
+      );
       return false;
     }
     // Une erreur de permission sur test/connection confirme que le serveur Firestore est joignable.
@@ -139,4 +199,6 @@ export async function testConnection(): Promise<boolean> {
   }
 }
 
-void testConnection();
+if (typeof window !== 'undefined') {
+  void testConnection();
+}

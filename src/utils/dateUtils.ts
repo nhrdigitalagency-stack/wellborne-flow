@@ -21,12 +21,17 @@ export function getTodayDoualaISO(now: Date = new Date()): string {
  * Retourne l'heure courante HH:mm dans le fuseau Africa/Douala.
  */
 export function getCurrentTimeDouala(now: Date = new Date()): string {
-  return new Intl.DateTimeFormat('fr-FR', {
+  const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: DEFAULT_TIMEZONE,
     hour: '2-digit',
     minute: '2-digit',
-    hour12: false,
-  }).format(now);
+    hourCycle: 'h23',
+  }).formatToParts(now);
+  const rawHour = parts.find((p) => p.type === 'hour')?.value ?? '00';
+  const rawMinute = parts.find((p) => p.type === 'minute')?.value ?? '00';
+  const hh = rawHour === '24' ? '00' : rawHour.padStart(2, '0');
+  const mm = rawMinute.padStart(2, '0');
+  return `${hh}:${mm}`;
 }
 
 /**

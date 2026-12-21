@@ -6,7 +6,12 @@ import {
   ensureUserDocuments,
   subscribeOrganizationSettings,
 } from '../services/auth/authService';
-import { auth, BOOTSTRAP_ADMIN_EMAIL, db } from '../services/firebase/config';
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  isFirestoreOfflineOrUnavailable,
+} from '../services/firebase/config';
 import type { OrganizationSettings, UserPrivate } from '../types';
 
 interface AuthContextValue {
@@ -33,15 +38,21 @@ async function ensureVerifiedIdToken(user: User): Promise<boolean> {
     if (tokenResult.claims.email_verified === true) {
       return true;
     }
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      return Boolean(user.emailVerified);
+    }
     // Forcer le rafraîchissement du JWT auprès des serveurs Firebase Auth
     await user.getIdToken(true);
     return true;
-  } catch {
+  } catch (err) {
+    if (isFirestoreOfflineOrUnavailable(err)) {
+      return Boolean(user.emailVerified);
+    }
     try {
       await user.getIdToken(true);
       return true;
     } catch {
-      return false;
+      return Boolean(user.emailVerified);
     }
   }
 }
@@ -119,10 +130,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         unsubOrg = null;
       }
 
+      let needsOnlineEnsureRetry = false;
       try {
         await ensureUserDocuments(user);
       } catch (err) {
-        console.error('Erreur initialisation profil:', err);
+        if (isFirestoreOfflineOrUnavailable(err)) {
+          needsOnlineEnsureRetry = true;
+          console.warn('Firestore temporairement indisponible à l’initialisation du profil ; reprise automatique dès reconnexion.');
+        } else {
+          console.error('Erreur initialisation profil:', err);
+        }
       }
 
       if (disposed || runId !== activeRun) return;
@@ -132,13 +149,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         (snap) => {
           if (snap.exists()) {
             setProfile(snap.data() as UserPrivate);
-          } else {
+          } else if (!needsOnlineEnsureRetry) {
             setProfile(null);
           }
           setLoading(false);
         },
         (err) => {
-          console.error('Erreur lecture profil utilisateur:', err);
+          if (!isFirestoreOfflineOrUnavailable(err)) {
+            console.error('Erreur lecture profil utilisateur:', err);
+          }
           setLoading(false);
         }
       );
@@ -148,9 +167,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       });
     });
 
+    const handleOnlineRetry = () => {
+      const current = auth.currentUser;
+      if (current && !disposed) {
+        void ensureUserDocuments(current).catch(() => undefined);
+      }
+    };
+    window.addEventListener('online', handleOnlineRetry);
+
     return () => {
       disposed = true;
       activeRun++;
+      window.removeEventListener('online', handleOnlineRetry);
       unsubAuth();
       if (unsubProfile) unsubProfile();
       if (unsubOrg) unsubOrg();

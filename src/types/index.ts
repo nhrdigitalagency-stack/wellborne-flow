@@ -132,6 +132,10 @@ export interface Task {
   firstValidatedByName?: string | null;
   firstValidatedAt?: Timestamp | null;
   submissionNote?: string | null;
+  acceptanceStatus?: AcceptanceStatus | null;
+  acceptedAt?: Timestamp | null;
+  rejectedAt?: Timestamp | null;
+  rejectionReason?: string | null;
   secondValidatedBy?: string | null;
   secondValidatedByName?: string | null;
   secondValidatedAt?: Timestamp | null;
@@ -237,6 +241,8 @@ export type NotificationType =
   | 'mission_accepted'
   | 'mission_rejected'
   | 'task_assigned'
+  | 'task_accepted'
+  | 'task_rejected'
   | 'task_due_soon'
   | 'task_overdue'
   | 'comment_added'

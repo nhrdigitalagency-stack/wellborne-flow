@@ -13,9 +13,9 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   query,
-  runTransaction,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -40,6 +40,7 @@ import {
   db,
   googleProvider,
   handleFirestoreError,
+  isFirestoreOfflineOrUnavailable,
   logFirestoreError,
   OperationType,
 } from '../firebase/config';
@@ -145,6 +146,9 @@ export async function ensureUserDocuments(
     try {
       existingSnap = await getDoc(userRef);
     } catch (error) {
+      if (isFirestoreOfflineOrUnavailable(error)) {
+        throw error;
+      }
       handleFirestoreError(error, OperationType.GET, `users/${uid}`);
     }
 
@@ -255,16 +259,27 @@ export async function ensureUserDocuments(
     };
 
     try {
-      await runTransaction(db, async (tx) => {
-        const [txUserSnap, txPubSnap] = await Promise.all([tx.get(userRef), tx.get(publicRef)]);
-        if (!txUserSnap.exists()) {
-          tx.set(userRef, privatePayload);
-        }
-        if (!txPubSnap.exists()) {
-          tx.set(publicRef, publicPayload);
-        }
-      });
+      const [srvUserSnap, srvPubSnap] = await Promise.all([
+        getDocFromServer(userRef),
+        getDocFromServer(publicRef),
+      ]);
+      const batch = writeBatch(db);
+      let hasWrites = false;
+      if (!srvUserSnap.exists()) {
+        batch.set(userRef, privatePayload);
+        hasWrites = true;
+      }
+      if (!srvPubSnap.exists()) {
+        batch.set(publicRef, publicPayload);
+        hasWrites = true;
+      }
+      if (hasWrites) {
+        await batch.commit();
+      }
     } catch (error) {
+      if (isFirestoreOfflineOrUnavailable(error)) {
+        throw error;
+      }
       handleFirestoreError(error, OperationType.CREATE, `users/${uid}`);
     } finally {
       if (emailKey) {

@@ -168,6 +168,10 @@ export async function createPersonalTask(
       completedSubtaskCount: 0,
       completedAt: null,
       deletedAt: null,
+      acceptanceStatus: hasExternalAssignee ? 'pending' : null,
+      acceptedAt: null,
+      rejectedAt: null,
+      rejectionReason: null,
       attachments: normalizedAttachments,
       createdAt: now,
       updatedAt: now,
@@ -199,7 +203,7 @@ export async function createPersonalTask(
         recipientId: targetOwnerId,
         type: 'task_assigned',
         title: `Tâche attribuée [${finalTaskCode}] : ${sanitizeText(input.title, 120)}`,
-        message: `${fullName} vous a attribué la tâche « ${sanitizeText(input.title, 120)} » (${finalTaskCode}${clientLabel}) avec échéance le ${input.dueAt}.`,
+        message: `${fullName} vous a attribué la tâche « ${sanitizeText(input.title, 120)} » (${finalTaskCode}${clientLabel}) avec échéance le ${input.dueAt}. Veuillez l’accepter ou indiquer un motif de refus.`,
         entityType: 'task',
         entityId: taskId,
       });
@@ -228,6 +232,105 @@ export async function createPersonalTask(
     return taskId;
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `tasks/${taskId}`);
+  }
+}
+
+export async function acceptAssignedTask(actor: UserPrivate, task: Task): Promise<void> {
+  if (task.ownerId !== actor.uid) {
+    throw new Error('Seul le collaborateur destinataire peut accepter cette tâche.');
+  }
+  if (task.status === 'completed' || task.status === 'cancelled') {
+    throw new Error('Cette tâche est déjà clôturée.');
+  }
+  if (task.acceptanceStatus === 'accepted') {
+    return;
+  }
+
+  const actorName = sanitizeText(`${actor.firstName} ${actor.lastName}`.trim(), 160) || 'Collaborateur';
+  const nextStatus: TaskStatus = task.status === 'todo' ? 'in_progress' : task.status;
+  const path = `tasks/${task.id}`;
+
+  try {
+    await updateDoc(doc(db, 'tasks', task.id), {
+      acceptanceStatus: 'accepted',
+      acceptedAt: serverTimestamp(),
+      status: nextStatus,
+      updatedAt: serverTimestamp(),
+    });
+
+    if (task.createdBy && task.createdBy !== actor.uid) {
+      await createNotification({
+        recipientId: task.createdBy,
+        type: 'task_accepted',
+        title: `Tâche acceptée : ${sanitizeText(task.title, 140)}`,
+        message: `${actorName} a accepté la tâche « ${sanitizeText(task.title, 140)} » et démarré son exécution.`,
+        entityType: 'task',
+        entityId: task.id,
+      }).catch(() => undefined);
+    }
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName,
+      action: 'task_accepted',
+      entityType: 'task',
+      entityId: task.id,
+      metadata: { title: task.title, assignedBy: task.createdBy },
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function rejectAssignedTask(
+  actor: UserPrivate,
+  task: Task,
+  reason: string
+): Promise<void> {
+  if (task.ownerId !== actor.uid) {
+    throw new Error('Seul le collaborateur destinataire peut refuser cette tâche.');
+  }
+  if (task.status === 'completed' || task.status === 'cancelled') {
+    throw new Error('Cette tâche est déjà clôturée.');
+  }
+  const cleanReason = sanitizeText(reason, 1000);
+  if (cleanReason.length < 3) {
+    throw new Error('Veuillez indiquer un motif de refus (au moins 3 caractères).');
+  }
+
+  const actorName = sanitizeText(`${actor.firstName} ${actor.lastName}`.trim(), 160) || 'Collaborateur';
+  const path = `tasks/${task.id}`;
+
+  try {
+    await updateDoc(doc(db, 'tasks', task.id), {
+      acceptanceStatus: 'rejected',
+      rejectedAt: serverTimestamp(),
+      rejectionReason: cleanReason,
+      status: 'blocked',
+      updatedAt: serverTimestamp(),
+    });
+
+    if (task.createdBy && task.createdBy !== actor.uid) {
+      await createNotification({
+        recipientId: task.createdBy,
+        type: 'task_rejected',
+        title: `Tâche refusée : ${sanitizeText(task.title, 140)}`,
+        message: `${actorName} a refusé la tâche « ${sanitizeText(task.title, 140)} ». Motif : ${cleanReason}`,
+        entityType: 'task',
+        entityId: task.id,
+      }).catch(() => undefined);
+    }
+
+    await recordAuditLog({
+      actorUid: actor.uid,
+      actorName,
+      action: 'task_rejected',
+      entityType: 'task',
+      entityId: task.id,
+      metadata: { title: task.title, reason: cleanReason },
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
   }
 }
 

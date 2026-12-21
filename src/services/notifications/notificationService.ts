@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocFromServer,
   onSnapshot,
   query,
   serverTimestamp,
@@ -13,7 +14,14 @@ import {
 import type { AppNotification, DeviceToken, NotificationType, Task, UserPublic } from '../../types';
 import { addDaysISO, getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
 import { sanitizeText, selectTodayUnsettledTasks } from '../../utils/taskUtils';
-import { auth, db, handleFirestoreError, logFirestoreError, OperationType } from '../firebase/config';
+import {
+  auth,
+  db,
+  handleFirestoreError,
+  isFirestoreOfflineOrUnavailable,
+  logFirestoreError,
+  OperationType,
+} from '../firebase/config';
 
 export interface CreateNotificationInput {
   recipientId: string;
@@ -154,7 +162,7 @@ export async function getDevicePushStatus(userId: string): Promise<DeviceToken |
   if (!auth.currentUser || auth.currentUser.uid !== userId || !auth.currentUser.emailVerified) {
     return null;
   }
-  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return null;
   }
 
@@ -180,6 +188,96 @@ export async function getDevicePushStatus(userId: string): Promise<DeviceToken |
   }
 }
 
+function toSafeFirestoreId(raw: string, fallbackPrefix = 'id'): string {
+  const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
+  return cleaned.length > 0 ? cleaned : `${fallbackPrefix}_${Date.now()}`;
+}
+
+function isOfflineOrUnauthenticatedError(error: unknown): boolean {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) return true;
+  return isFirestoreOfflineOrUnavailable(error);
+}
+
+async function fetchDeliverySnapsChunked(
+  refs: Array<ReturnType<typeof doc>>,
+  chunkSize = 10
+) {
+  const results = [];
+  for (let i = 0; i < refs.length; i += chunkSize) {
+    const chunk = refs.slice(i, i + chunkSize);
+    const snaps = await Promise.all(chunk.map((ref) => getDocFromServer(ref)));
+    results.push(...snaps);
+  }
+  return results;
+}
+
+async function ensureAuthAndNetworkReady(isManual: boolean): Promise<boolean> {
+  if (!auth.currentUser || !auth.currentUser.emailVerified) {
+    return false;
+  }
+  if (!isManual && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
+  try {
+    await auth.currentUser.getIdToken(false);
+    return true;
+  } catch (error) {
+    if (!isManual && isOfflineOrUnauthenticatedError(error)) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+async function commitSingleReminderDelivery(params: {
+  deliveryId: string;
+  deliveryPayload: Record<string, unknown>;
+  notificationPayload: Record<string, unknown>;
+  isManual: boolean;
+}): Promise<{ sent: boolean; skippedDuplicate: boolean }> {
+  const { deliveryId, deliveryPayload, notificationPayload, isManual } = params;
+  const deliveryRef = doc(db, 'reminderDeliveries', deliveryId);
+  const notifRef = doc(collection(db, 'notifications'));
+
+  try {
+    const serverSnap = await getDocFromServer(deliveryRef);
+    if (serverSnap.exists()) {
+      return { sent: false, skippedDuplicate: true };
+    }
+  } catch (error) {
+    if (!isManual && isOfflineOrUnauthenticatedError(error)) {
+      return { sent: false, skippedDuplicate: false };
+    }
+    handleFirestoreError(error, OperationType.GET, `reminderDeliveries/${deliveryId}`);
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.set(deliveryRef, deliveryPayload);
+    batch.set(notifRef, notificationPayload);
+    await batch.commit();
+    return { sent: true, skippedDuplicate: false };
+  } catch (error) {
+    if (!isManual && isOfflineOrUnauthenticatedError(error)) {
+      return { sent: false, skippedDuplicate: false };
+    }
+
+    const code = (error as { code?: string })?.code || '';
+    if (!isManual && (code === 'already-exists' || code === 'permission-denied' || code === 'aborted')) {
+      try {
+        const probe = await getDocFromServer(deliveryRef);
+        if (probe.exists()) {
+          return { sent: false, skippedDuplicate: true };
+        }
+      } catch {
+        // Continuer vers handleFirestoreError si la preuve n'existe pas côté serveur
+      }
+    }
+
+    handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
+  }
+}
+
 /**
  * Exécution idempotente côté administrateur d'un cycle de rappel quotidien (20h00 Africa/Douala)
  * respectant strictement la collection reminderDeliveries (aucun doublon par utilisateur, tâche et date locale).
@@ -188,6 +286,10 @@ export async function runManualDailyReminders(
   tasks: Task[],
   usersById: Map<string, { firstName: string; accountStatus: string }>
 ): Promise<{ sentUsers: number; skippedDuplicates: number; reminderTasksCount: number }> {
+  if (!(await ensureAuthAndNetworkReady(true))) {
+    return { sentUsers: 0, skippedDuplicates: 0, reminderTasksCount: 0 };
+  }
+
   const todayISO = getTodayDoualaISO();
   const activeByUser = new Map<string, Task[]>();
 
@@ -215,21 +317,36 @@ export async function runManualDailyReminders(
   let reminderTasksCount = 0;
 
   for (const [uid, userTasks] of activeByUser.entries()) {
-    const freshTasks: Task[] = [];
-    for (const task of userTasks) {
-      const deliveryId = `${uid}_${task.id}_${todayISO}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-      const deliveryRef = doc(db, 'reminderDeliveries', deliveryId);
-      const existing = await getDoc(deliveryRef);
-      if (existing.exists()) {
-        skippedDuplicates++;
-      } else {
-        freshTasks.push(task);
-      }
-    }
-
-    if (freshTasks.length === 0) continue;
+    const safeUid = toSafeFirestoreId(uid, 'user');
+    const candidateChunk = userTasks.slice(0, 150);
+    const candidates = candidateChunk.map((task) => {
+      const deliveryId = toSafeFirestoreId(`${safeUid}_${task.id}_${todayISO}`, 'rem');
+      return {
+        task,
+        deliveryId,
+        deliveryRef: doc(db, 'reminderDeliveries', deliveryId),
+      };
+    });
 
     const firstName = usersById.get(uid)?.firstName || 'Collaborateur';
+
+    let snaps;
+    try {
+      snaps = await fetchDeliverySnapsChunked(candidates.map((c) => c.deliveryRef));
+    } catch (error) {
+      if (isOfflineOrUnauthenticatedError(error)) {
+        continue;
+      }
+      handleFirestoreError(error, OperationType.GET, 'reminderDeliveries');
+    }
+
+    const freshCandidates = candidates.filter((_, idx) => !snaps[idx].exists());
+    const existingCount = candidates.length - freshCandidates.length;
+    skippedDuplicates += existingCount;
+
+    if (freshCandidates.length === 0) continue;
+
+    const freshTasks = freshCandidates.map((c) => c.task);
     const lines = freshTasks.slice(0, 6).map((t, idx) => {
       const tag = isTaskOverdue(t.dueAt, t.status, todayISO)
         ? 'en retard'
@@ -247,24 +364,24 @@ export async function runManualDailyReminders(
       `Veuillez actualiser votre progression et soumettre vos travaux lorsque ceux-ci sont terminés.`;
 
     const batch = writeBatch(db);
-    for (const task of freshTasks) {
-      const deliveryId = `${uid}_${task.id}_${todayISO}`.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-      batch.set(doc(db, 'reminderDeliveries', deliveryId), {
-        userId: uid,
-        taskId: task.id,
+    for (const item of freshCandidates) {
+      batch.set(item.deliveryRef, {
+        userId: safeUid,
+        taskId: toSafeFirestoreId(item.task.id, 'task'),
         localDate: todayISO,
         reminderType: 'manual_admin',
         sentAt: serverTimestamp(),
       });
     }
+
     const notifRef = doc(collection(db, 'notifications'));
     batch.set(notifRef, {
-      recipientId: uid,
+      recipientId: safeUid,
       type: 'daily_reminder',
-      title: `Rappel quotidien (${freshTasks.length} activité${freshTasks.length > 1 ? 's' : ''})`,
+      title: sanitizeText(`Rappel quotidien (${freshTasks.length} activité${freshTasks.length > 1 ? 's' : ''})`, 200),
       message: sanitizeText(message, 2000),
       entityType: 'task',
-      entityId: freshTasks[0].id,
+      entityId: toSafeFirestoreId(freshTasks[0].id, 'task'),
       readAt: null,
       createdAt: serverTimestamp(),
     });
@@ -313,7 +430,7 @@ export async function showSystemBrowserNotification(
 /**
  * Exécute la notification quotidienne de 21h00 (Africa/Douala) listant les tâches du jour
  * qui n'ont pas encore été soldées (`paymentStatus !== 'settled'`).
- * - Idempotence stricte par destinataire, tâche et date via `reminderDeliveries/u21_{uid}_{taskId}_{date}`.
+ * - Idempotence stricte vérifiée côté serveur via `reminderDeliveries/u21_{uid}_{taskId}_{date}`.
  * - Un administrateur notifie tous les administrateurs (bilan global) + chaque collaborateur concerné.
  * - Un collaborateur actif ayant la session ouverte après 21h00 enregistre sa propre notification si absente.
  */
@@ -325,6 +442,10 @@ export async function runUnsettledTasks21hNotificationCycle(params: {
   isManual?: boolean;
 }): Promise<{ sentRecipients: number; notifiedTasksCount: number; skippedDuplicates: number }> {
   const { tasks, directoryUsers, actorUid, isAdminActor, isManual = false } = params;
+  if (!(await ensureAuthAndNetworkReady(isManual))) {
+    return { sentRecipients: 0, notifiedTasksCount: 0, skippedDuplicates: 0 };
+  }
+
   const todayISO = getTodayDoualaISO();
   const { allUnsettledToday } = selectTodayUnsettledTasks(tasks, todayISO);
 
@@ -372,26 +493,33 @@ export async function runUnsettledTasks21hNotificationCycle(params: {
   const reminderType = isManual && isAdminActor ? 'manual_21h_unsettled' : 'daily_21h_unsettled';
 
   for (const [recipientUid, recipientTasks] of tasksByRecipient.entries()) {
-    const freshTasks: Task[] = [];
+    const safeRecipientUid = toSafeFirestoreId(recipientUid, 'user');
+    const candidateChunk = recipientTasks.slice(0, 150);
+    const candidates = candidateChunk.map((t) => {
+      const deliveryId = toSafeFirestoreId(`u21_${safeRecipientUid}_${t.id}_${todayISO}`, 'u21');
+      return {
+        task: t,
+        deliveryId,
+        deliveryRef: doc(db, 'reminderDeliveries', deliveryId),
+      };
+    });
 
-    for (const t of recipientTasks) {
-      const deliveryId = `u21_${recipientUid}_${t.id}_${todayISO}`
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 128);
-      try {
-        const snap = await getDoc(doc(db, 'reminderDeliveries', deliveryId));
-        if (snap.exists()) {
-          skippedDuplicates += 1;
-        } else {
-          freshTasks.push(t);
-        }
-      } catch {
-        // Ne pas interrompre si lecture individuelle transitoire échoue
+    let snaps;
+    try {
+      snaps = await fetchDeliverySnapsChunked(candidates.map((c) => c.deliveryRef));
+    } catch (error) {
+      if (!isManual && isOfflineOrUnauthenticatedError(error)) {
+        continue;
       }
+      handleFirestoreError(error, OperationType.GET, 'reminderDeliveries');
     }
 
-    if (freshTasks.length === 0) continue;
+    const freshCandidates = candidates.filter((_, idx) => !snaps[idx].exists());
+    skippedDuplicates += candidates.length - freshCandidates.length;
 
+    if (freshCandidates.length === 0) continue;
+
+    const freshTasks = freshCandidates.map((c) => c.task);
     const unsettledArchived = freshTasks.filter((t) => t.paymentStatus === 'unsettled');
     const awaitingFinal = freshTasks.filter((t) => t.paymentStatus !== 'unsettled');
     const previewLines = freshTasks.slice(0, 6).map((t, idx) => {
@@ -419,13 +547,10 @@ export async function runUnsettledTasks21hNotificationCycle(params: {
       (freshTasks.length > 6 ? `\n… et ${freshTasks.length - 6} autre(s) tâche(s).` : '');
 
     const batch = writeBatch(db);
-    for (const t of freshTasks.slice(0, 400)) {
-      const deliveryId = `u21_${recipientUid}_${t.id}_${todayISO}`
-        .replace(/[^a-zA-Z0-9_-]/g, '_')
-        .slice(0, 128);
-      batch.set(doc(db, 'reminderDeliveries', deliveryId), {
-        userId: recipientUid,
-        taskId: t.id,
+    for (const item of freshCandidates) {
+      batch.set(item.deliveryRef, {
+        userId: safeRecipientUid,
+        taskId: toSafeFirestoreId(item.task.id, 'task'),
         localDate: todayISO,
         reminderType,
         sentAt: serverTimestamp(),
@@ -433,12 +558,12 @@ export async function runUnsettledTasks21hNotificationCycle(params: {
     }
 
     batch.set(doc(collection(db, 'notifications')), {
-      recipientId: recipientUid,
+      recipientId: safeRecipientUid,
       type: 'unsettled_tasks_21h',
       title: sanitizeText(title, 200),
       message: sanitizeText(bodyText, 2000),
       entityType: 'task',
-      entityId: freshTasks[0].id,
+      entityId: toSafeFirestoreId(freshTasks[0].id, 'task'),
       readAt: null,
       createdAt: serverTimestamp(),
     });
@@ -456,6 +581,23 @@ export async function runUnsettledTasks21hNotificationCycle(params: {
         );
       }
     } catch (error) {
+      if (!isManual && isOfflineOrUnauthenticatedError(error)) {
+        continue;
+      }
+
+      const code = (error as { code?: string })?.code || '';
+      if (!isManual && (code === 'already-exists' || code === 'permission-denied' || code === 'aborted')) {
+        try {
+          const probe = await getDocFromServer(candidates[0].deliveryRef);
+          if (probe.exists()) {
+            skippedDuplicates += candidates.length;
+            continue;
+          }
+        } catch {
+          // Laisser handleFirestoreError remonter si le problème est authentique
+        }
+      }
+
       handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
     }
   }
@@ -508,7 +650,7 @@ export function playNotificationChime(): void {
 /**
  * Rappel quotidien de 15h30 (Africa/Douala) invitant chaque collaborateur à renseigner
  * son bilan journalier concret des travaux (« Ce que j'ai fait aujourd'hui »).
- * - Idempotence stricte via `reminderDeliveries/d1530_{uid}_{todayISO}`.
+ * - Idempotence stricte vérifiée côté serveur via `reminderDeliveries/d1530_{uid}_{todayISO}`.
  */
 export async function runDailyCheckin15h30NotificationCycle(params: {
   directoryUsers: UserPublic[];
@@ -518,6 +660,10 @@ export async function runDailyCheckin15h30NotificationCycle(params: {
   isManual?: boolean;
 }): Promise<{ sentRecipients: number; skippedDuplicates: number; alreadySubmittedCount: number }> {
   const { directoryUsers, submittedUserIdsToday, actorUid, isAdminActor, isManual = false } = params;
+  if (!(await ensureAuthAndNetworkReady(isManual))) {
+    return { sentRecipients: 0, skippedDuplicates: 0, alreadySubmittedCount: 0 };
+  }
+
   const todayISO = getTodayDoualaISO();
 
   const targets: UserPublic[] = isAdminActor
@@ -548,20 +694,15 @@ export async function runDailyCheckin15h30NotificationCycle(params: {
       continue;
     }
 
-    const baseId = isManual ? `d1530m_${user.uid}_${todayISO}_${Date.now()}` : `d1530_${user.uid}_${todayISO}`;
-    const deliveryId = baseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-
-    if (!isManual) {
-      try {
-        const snap = await getDoc(doc(db, 'reminderDeliveries', deliveryId));
-        if (snap.exists()) {
-          skippedDuplicates += 1;
-          continue;
-        }
-      } catch {
-        // Ignorer une erreur transitoire
-      }
-    }
+    const safeUid = toSafeFirestoreId(user.uid, 'user');
+    const uniqueSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
+        : String(Date.now());
+    const baseId = isManual
+      ? `d1530m_${safeUid}_${todayISO}_${uniqueSuffix}`
+      : `d1530_${safeUid}_${todayISO}`;
+    const deliveryId = toSafeFirestoreId(baseId, 'd1530');
 
     const title = `Bilan journalier 15h30 — Renseignez vos travaux du jour`;
     const body =
@@ -569,33 +710,35 @@ export async function runDailyCheckin15h30NotificationCycle(params: {
       `Prenez un instant pour enregistrer votre bilan journalier sur WELLBORNE FLOW : ` +
       `indiquez concrètement ce que vous avez accompli aujourd’hui, les clients concernés et vos prochains points.`;
 
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'reminderDeliveries', deliveryId), {
-      userId: user.uid,
-      taskId: `checkin_${todayISO}`,
-      localDate: todayISO,
-      reminderType,
-      sentAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'notifications')), {
-      recipientId: user.uid,
-      type: 'daily_checkin_15h30',
-      title: sanitizeText(title, 200),
-      message: sanitizeText(body, 2000),
-      entityType: 'daily_report',
-      entityId: `${user.uid}_${todayISO}`,
-      readAt: null,
-      createdAt: serverTimestamp(),
+    const res = await commitSingleReminderDelivery({
+      deliveryId,
+      isManual,
+      deliveryPayload: {
+        userId: safeUid,
+        taskId: `checkin_${todayISO}`,
+        localDate: todayISO,
+        reminderType,
+        sentAt: serverTimestamp(),
+      },
+      notificationPayload: {
+        recipientId: safeUid,
+        type: 'daily_checkin_15h30',
+        title: sanitizeText(title, 200),
+        message: sanitizeText(body, 2000),
+        entityType: 'daily_report',
+        entityId: toSafeFirestoreId(`${safeUid}_${todayISO}`, 'dr'),
+        readAt: null,
+        createdAt: serverTimestamp(),
+      },
     });
 
-    try {
-      await batch.commit();
+    if (res.skippedDuplicate) {
+      skippedDuplicates += 1;
+    } else if (res.sent) {
       sentRecipients += 1;
       if (user.uid === actorUid) {
         await showSystemBrowserNotification(title, body, `d1530_${todayISO}`);
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
     }
   }
 
@@ -625,7 +768,7 @@ export function countUserTasksPlannedForDate(
 /**
  * Rappel quotidien de 20h00 (Africa/Douala) invitant chaque collaborateur actif
  * à noter et planifier ses tâches à faire le lendemain.
- * - Idempotence stricte via `reminderDeliveries/p20_{uid}_{todayISO}`.
+ * - Idempotence stricte vérifiée côté serveur via `reminderDeliveries/p20_{uid}_{todayISO}`.
  */
 export async function runTomorrowPlanning20hNotificationCycle(params: {
   tasks: Task[];
@@ -635,6 +778,10 @@ export async function runTomorrowPlanning20hNotificationCycle(params: {
   isManual?: boolean;
 }): Promise<{ sentRecipients: number; skippedDuplicates: number; alreadyPlannedUsers: number }> {
   const { tasks, directoryUsers, actorUid, isAdminActor, isManual = false } = params;
+  if (!(await ensureAuthAndNetworkReady(isManual))) {
+    return { sentRecipients: 0, skippedDuplicates: 0, alreadyPlannedUsers: 0 };
+  }
+
   const todayISO = getTodayDoualaISO();
   const tomorrowISO = addDaysISO(todayISO, 1);
 
@@ -665,22 +812,15 @@ export async function runTomorrowPlanning20hNotificationCycle(params: {
       alreadyPlannedUsers += 1;
     }
 
+    const safeUid = toSafeFirestoreId(user.uid, 'user');
+    const uniqueSuffix =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID().replace(/-/g, '').slice(0, 8)
+        : String(Date.now());
     const baseId = isManual
-      ? `p20m_${user.uid}_${todayISO}_${Date.now()}`
-      : `p20_${user.uid}_${todayISO}`;
-    const deliveryId = baseId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 128);
-
-    if (!isManual) {
-      try {
-        const snap = await getDoc(doc(db, 'reminderDeliveries', deliveryId));
-        if (snap.exists()) {
-          skippedDuplicates += 1;
-          continue;
-        }
-      } catch {
-        // Ignorer une erreur transitoire
-      }
-    }
+      ? `p20m_${safeUid}_${todayISO}_${uniqueSuffix}`
+      : `p20_${safeUid}_${todayISO}`;
+    const deliveryId = toSafeFirestoreId(baseId, 'p20');
 
     const firstName = user.firstName || 'Collaborateur';
     const title = `Planification 20h00 — Notez vos tâches de demain (${tomorrowISO})`;
@@ -689,33 +829,35 @@ export async function runTomorrowPlanning20hNotificationCycle(params: {
         ? `Bonsoir ${firstName}, il est 20h00 ! Prenez un moment pour noter vos tâches à faire demain (${tomorrowISO}) dans WELLBORNE FLOW afin de bien préparer votre journée.`
         : `Bonsoir ${firstName}, il est 20h00 ! Vous avez déjà ${tomorrowCount} tâche${tomorrowCount > 1 ? 's' : ''} planifiée${tomorrowCount > 1 ? 's' : ''} pour demain (${tomorrowISO}). Pensez à noter ou compléter les autres actions prévues.`;
 
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'reminderDeliveries', deliveryId), {
-      userId: user.uid,
-      taskId: `tomorrow_plan_${tomorrowISO}`,
-      localDate: todayISO,
-      reminderType,
-      sentAt: serverTimestamp(),
-    });
-    batch.set(doc(collection(db, 'notifications')), {
-      recipientId: user.uid,
-      type: 'daily_tomorrow_plan_20h',
-      title: sanitizeText(title, 200),
-      message: sanitizeText(body, 2000),
-      entityType: 'task',
-      entityId: tomorrowISO,
-      readAt: null,
-      createdAt: serverTimestamp(),
+    const res = await commitSingleReminderDelivery({
+      deliveryId,
+      isManual,
+      deliveryPayload: {
+        userId: safeUid,
+        taskId: `tomorrow_plan_${tomorrowISO}`,
+        localDate: todayISO,
+        reminderType,
+        sentAt: serverTimestamp(),
+      },
+      notificationPayload: {
+        recipientId: safeUid,
+        type: 'daily_tomorrow_plan_20h',
+        title: sanitizeText(title, 200),
+        message: sanitizeText(body, 2000),
+        entityType: 'task',
+        entityId: tomorrowISO,
+        readAt: null,
+        createdAt: serverTimestamp(),
+      },
     });
 
-    try {
-      await batch.commit();
+    if (res.skippedDuplicate) {
+      skippedDuplicates += 1;
+    } else if (res.sent) {
       sentRecipients += 1;
       if (user.uid === actorUid) {
         await showSystemBrowserNotification(title, body, `p20_${todayISO}`);
       }
-    } catch (error) {
-      handleFirestoreError(error, OperationType.WRITE, 'reminderDeliveries');
     }
   }
 

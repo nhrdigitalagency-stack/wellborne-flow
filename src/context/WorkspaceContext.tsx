@@ -37,6 +37,7 @@ import type {
   UserPublic,
 } from '../types';
 import { getCurrentTimeDouala, getTodayDoualaISO, isAfterOrEqualLocalTime } from '../utils/dateUtils';
+import { isFirestoreOfflineOrUnavailable } from '../services/firebase/config';
 import { useAuth } from './AuthContext';
 
 export interface LiveScreenPopup {
@@ -261,6 +262,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
+      if (isFirestoreOfflineOrUnavailable(error)) {
+        setDataReady(true);
+        return;
+      }
+
       if (source === 'myTasks') {
         setSyncError(
           'Certaines données n’ont pas pu être synchronisées avec Firestore. Vérifiez votre connexion ou cliquez sur « Réessayer ».'
@@ -268,6 +274,13 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       }
       setDataReady(true);
     };
+
+    const handleOnlineReconnect = () => {
+      if (active) {
+        setSyncError(null);
+      }
+    };
+    window.addEventListener('online', handleOnlineReconnect);
 
     const readyTimeout = window.setTimeout(() => {
       if (active) setDataReady(true);
@@ -483,6 +496,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     return () => {
       active = false;
       window.clearTimeout(readyTimeout);
+      window.removeEventListener('online', handleOnlineReconnect);
       unsubs.forEach((u) => u());
     };
   }, [
@@ -504,6 +518,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthorizedActive || !profile || !dataReady || !dailyReportsLoaded) return;
 
     const checkAndRun15h30Checkin = async () => {
+      const isAdminActor = Boolean(profile.role === 'admin' || isBootstrapAdmin);
+      if (isAdminActor && teamDirectory.length === 0) {
+        return;
+      }
+
       const todayISO = getTodayDoualaISO();
       const currentHHmm = getCurrentTimeDouala();
       const targetHHmm = orgSettings?.dailyCheckinTime || '15:30';
@@ -516,10 +535,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const reportsSource =
-        profile.role === 'admin' || isBootstrapAdmin
-          ? companyDailyWorkReports
-          : myDailyWorkReports;
+      const reportsSource = isAdminActor ? companyDailyWorkReports : myDailyWorkReports;
       const submittedIds = new Set(
         reportsSource.filter((r) => r.localDate === todayISO).map((r) => r.userId)
       );
@@ -530,7 +546,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           directoryUsers: teamDirectory,
           submittedUserIdsToday: submittedIds,
           actorUid: profile.uid,
-          isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+          isAdminActor,
           isManual: false,
         });
       } catch {
@@ -561,6 +577,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthorizedActive || !profile || !dataReady) return;
 
     const checkAndRun20hTomorrowPlan = async () => {
+      const isAdminActor = Boolean(profile.role === 'admin' || isBootstrapAdmin);
+      if (isAdminActor && teamDirectory.length === 0) {
+        return;
+      }
+
       const todayISO = getTodayDoualaISO();
       const currentHHmm = getCurrentTimeDouala();
       const targetHHmm = orgSettings?.reminderTime || '20:00';
@@ -582,7 +603,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           tasks: Array.from(mergedMap.values()),
           directoryUsers: teamDirectory,
           actorUid: profile.uid,
-          isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+          isAdminActor,
           isManual: false,
         });
       } catch {
@@ -612,6 +633,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
     if (!isAuthorizedActive || !profile || !dataReady) return;
 
     const checkAndRunUnsettled21h = async () => {
+      const isAdminActor = Boolean(profile.role === 'admin' || isBootstrapAdmin);
+      if (isAdminActor && teamDirectory.length === 0) {
+        return;
+      }
+
       const todayISO = getTodayDoualaISO();
       const currentHHmm = getCurrentTimeDouala();
       const targetHHmm = orgSettings?.unsettledReminderTime || '21:00';
@@ -624,12 +650,11 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
         return;
       }
 
-      const tasksToScan =
-        profile.role === 'admin' || isBootstrapAdmin
-          ? publishedTasks.length > 0
-            ? publishedTasks
-            : myTasks
-          : myTasks;
+      const tasksToScan = isAdminActor
+        ? publishedTasks.length > 0
+          ? publishedTasks
+          : myTasks
+        : myTasks;
 
       if (tasksToScan.length === 0) return;
 
@@ -639,7 +664,7 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
           tasks: tasksToScan,
           directoryUsers: teamDirectory,
           actorUid: profile.uid,
-          isAdminActor: Boolean(profile.role === 'admin' || isBootstrapAdmin),
+          isAdminActor,
           isManual: false,
         });
       } catch {
@@ -647,8 +672,8 @@ export function WorkspaceProvider({ children }: { children: React.ReactNode }) {
       }
     };
 
-    checkAndRunUnsettled21h();
-    const interval = window.setInterval(checkAndRunUnsettled21h, 60000);
+    void checkAndRunUnsettled21h();
+    const interval = window.setInterval(() => void checkAndRunUnsettled21h(), 60000);
     return () => window.clearInterval(interval);
   }, [
     isAuthorizedActive,

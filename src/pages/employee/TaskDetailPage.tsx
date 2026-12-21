@@ -10,6 +10,7 @@ import {
   Plus,
   Send,
   Trash2,
+  X,
 } from 'lucide-react';
 import { ClientSelectorField } from '../../components/tasks/ClientSelectorField';
 import {
@@ -34,9 +35,11 @@ import { useToast } from '../../context/ToastContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
 import { submitMissionWork } from '../../services/missions/missionService';
 import {
+  acceptAssignedTask,
   addSubtask,
   addTaskComment,
   finalizeTaskSecondValidation,
+  rejectAssignedTask,
   removeSubtask,
   softDeleteTask,
   submitTaskFirstValidation,
@@ -74,6 +77,9 @@ export function TaskDetailPage() {
   const [settling, setSettling] = useState(false);
   const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
   const [labelModalOpen, setLabelModalOpen] = useState(false);
+  const [rejectModalOpen, setRejectModalOpen] = useState(false);
+  const [rejectReason, setRejectReason] = useState('');
+  const [accepting, setAccepting] = useState(false);
 
   const [editingDates, setEditingDates] = useState(false);
   const [editDueAt, setEditDueAt] = useState('');
@@ -163,6 +169,41 @@ export function TaskDetailPage() {
   const isTerminal = task.status === 'completed' || task.status === 'cancelled';
   const canEdit = (isOwner && !isTerminal) || isAdmin;
   const isMissionTask = task.source === 'mission';
+  const isAssignedDirectTask = !isMissionTask && task.createdBy !== task.ownerId;
+  const needsAcceptance =
+    isOwner &&
+    isAssignedDirectTask &&
+    !isTerminal &&
+    (task.acceptanceStatus === 'pending' || (!task.acceptanceStatus && task.status === 'todo'));
+
+  const handleAcceptTask = async () => {
+    if (!profile || !task) return;
+    setAccepting(true);
+    try {
+      await acceptAssignedTask(profile, task);
+      showToast('Tâche acceptée. Son statut est passé à « En cours ».');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erreur lors de l’acceptation', 'error');
+    } finally {
+      setAccepting(false);
+    }
+  };
+
+  const handleRejectTaskSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!profile || !task) return;
+    setSaving(true);
+    try {
+      await rejectAssignedTask(profile, task, rejectReason);
+      setRejectModalOpen(false);
+      setRejectReason('');
+      showToast('Refus enregistré. L’émetteur de la tâche a été notifié.');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erreur lors du refus', 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleToggleSubtask = async (sub: Subtask) => {
     if (!canEdit) return;
@@ -492,6 +533,59 @@ export function TaskDetailPage() {
           Mode consultation uniquement : cette tâche appartient à <strong>{task.ownerName}</strong>.
           Vous pouvez consulter son avancement et ajouter un commentaire, mais seul le propriétaire
           peut la modifier.
+        </div>
+      )}
+
+      {needsAcceptance && (
+        <div className="bg-blue-50 dark:bg-blue-950/35 border border-blue-200 dark:border-blue-800/70 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <p className="text-sm font-bold text-[#172D4D] dark:text-blue-100">
+              Tâche attribuée par {task.creatorName} — réponse attendue
+            </p>
+            <p className="text-xs text-[#475467] dark:text-blue-200/80">
+              Acceptez pour démarrer l’exécution (la tâche passera en vert « En cours ») ou indiquez un motif de refus.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={accepting || saving}
+              onClick={() => void handleAcceptTask()}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-[#16A36A] text-white rounded-lg hover:bg-[#138a59] cursor-pointer disabled:opacity-50"
+            >
+              <Check className="w-3.5 h-3.5" />
+              {accepting ? 'Acceptation…' : 'Accepter la tâche'}
+            </button>
+            <button
+              type="button"
+              disabled={accepting || saving}
+              onClick={() => {
+                setRejectReason('');
+                setRejectModalOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold bg-white dark:bg-[#0F172A] border border-red-300 dark:border-red-800 text-[#DC4545] dark:text-red-400 rounded-lg hover:bg-red-50 dark:hover:bg-red-950/40 cursor-pointer disabled:opacity-50"
+            >
+              <X className="w-3.5 h-3.5" />
+              Refuser
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isAssignedDirectTask && task.acceptanceStatus === 'accepted' && !isTerminal && (
+        <div className="bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg px-4 py-2.5 text-xs text-emerald-900 dark:text-emerald-200 flex items-center justify-between gap-3">
+          <span>
+            Tâche acceptée{task.acceptedAt ? ` le ${formatTimestampFR(task.acceptedAt)}` : ''}. L’exécution est en cours.
+          </span>
+        </div>
+      )}
+
+      {isAssignedDirectTask && task.acceptanceStatus === 'rejected' && (
+        <div className="bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-800/60 rounded-lg px-4 py-3 text-xs text-[#DC4545] dark:text-red-300 space-y-1">
+          <p className="font-semibold">
+            Tâche refusée{task.rejectedAt ? ` le ${formatTimestampFR(task.rejectedAt)}` : ''}
+          </p>
+          {task.rejectionReason && <p>Motif : {task.rejectionReason}</p>}
         </div>
       )}
 
@@ -1095,6 +1189,55 @@ export function TaskDetailPage() {
       />
 
       <LabelManagerModal open={labelModalOpen} onClose={() => setLabelModalOpen(false)} />
+
+      <Modal
+        open={rejectModalOpen}
+        title="Refuser cette tâche attribuée"
+        onClose={() => setRejectModalOpen(false)}
+      >
+        <form onSubmit={handleRejectTaskSubmit} className="space-y-4">
+          <p className="text-sm text-[#667085] dark:text-slate-300">
+            Veuillez indiquer le motif de votre refus pour la tâche{' '}
+            <strong className="text-[#172D4D] dark:text-slate-100">{task.title}</strong>.{' '}
+            {task.creatorName} recevra immédiatement une notification rouge avec votre motif.
+          </p>
+          <div>
+            <label
+              htmlFor="task-reject-reason"
+              className="block text-xs font-semibold text-[#172D4D] dark:text-slate-200 mb-1.5"
+            >
+              Motif du refus *
+            </label>
+            <textarea
+              id="task-reject-reason"
+              rows={4}
+              required
+              minLength={3}
+              maxLength={1000}
+              value={rejectReason}
+              onChange={(e) => setRejectReason(e.target.value)}
+              placeholder="Ex. Surcharge sur une priorité urgente, délai incompatible…"
+              className="w-full px-3.5 py-2.5 text-sm bg-white dark:bg-[#0F172A] border border-slate-300 dark:border-slate-700 rounded-lg text-[#172D4D] dark:text-slate-100"
+            />
+          </div>
+          <div className="flex justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setRejectModalOpen(false)}
+              className="px-4 py-2 text-sm text-[#172D4D] dark:text-slate-200 border border-slate-200 dark:border-slate-700 rounded-lg cursor-pointer"
+            >
+              Annuler
+            </button>
+            <button
+              type="submit"
+              disabled={saving || rejectReason.trim().length < 3}
+              className="px-4 py-2 text-sm font-semibold bg-[#DC4545] text-white rounded-lg hover:bg-[#b91c1c] cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Envoi…' : 'Confirmer le refus'}
+            </button>
+          </div>
+        </form>
+      </Modal>
 
       <ConfirmDialog
         open={deleteDialogOpen}

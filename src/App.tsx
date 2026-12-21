@@ -34,6 +34,7 @@ import { ProfileSettingsPage } from './pages/employee/ProfileSettingsPage';
 import { ReportsPage } from './pages/employee/ReportsPage';
 import { SharedWorkspacePage } from './pages/employee/SharedWorkspacePage';
 import { TaskDetailPage } from './pages/employee/TaskDetailPage';
+import { VideoTutorialsPage } from './pages/employee/VideoTutorialsPage';
 import { AllMissionsPage } from './pages/manager/AllMissionsPage';
 import { CreateMissionPage } from './pages/manager/CreateMissionPage';
 import { EmployeesDirectoryPage } from './pages/manager/EmployeesDirectoryPage';
@@ -100,6 +101,7 @@ export default function App() {
                   <Route path="/notifications" element={<NotificationsPage />} />
                   <Route path="/bilan-journalier" element={<DailyCheckinPage />} />
                   <Route path="/mes-rapports" element={<ReportsPage allowCollective={false} />} />
+                  <Route path="/tutoriels" element={<VideoTutorialsPage />} />
                   <Route path="/profil" element={<ProfileSettingsPage initialTab="profile" />} />
                   <Route path="/parametres" element={<ProfileSettingsPage initialTab="preferences" />} />
 

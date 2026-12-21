@@ -5,9 +5,11 @@ import type { Timestamp } from 'firebase/firestore';
 import type { Mission, MissionAssignment, Task, TaskLabel, UserPublic } from '../src/types';
 import {
   addDaysISO,
+  getCurrentTimeDouala,
   getMonthGridISO,
   getPreviousWeekRangeDouala,
   getWeekDatesISO,
+  isAfterOrEqualLocalTime,
   isTaskOverdue,
   isTaskScheduledForToday,
 } from '../src/utils/dateUtils';
@@ -50,6 +52,7 @@ import {
   suggestClientCode,
 } from '../src/services/clients/clientService';
 import { countUserTasksPlannedForDate } from '../src/services/notifications/notificationService';
+import { isFirestoreOfflineOrUnavailable } from '../src/services/firebase/config';
 
 let passed = 0;
 let failed = 0;
@@ -1215,6 +1218,57 @@ runTest('Comptage des tâches planifiées pour le lendemain (rappel 20h00)', () 
   assert.equal(countUserTasksPlannedForDate(all, 'u1', tomorrowISO), 2);
   assert.equal(countUserTasksPlannedForDate(all, 'u2', tomorrowISO), 1);
   assert.equal(countUserTasksPlannedForDate(all, 'u3', tomorrowISO), 0);
+});
+
+runTest('Heure Africa/Douala à minuit (00:xx jamais 24:xx) et garde-fou transactionnel reminderDeliveries', () => {
+  // 23:20 UTC = 00:20 UTC+1 (Africa/Douala)
+  const midnightDouala = new Date('2026-12-16T23:20:00Z');
+  const hhmm = getCurrentTimeDouala(midnightDouala);
+  assert.equal(hhmm, '00:20');
+  assert.equal(isAfterOrEqualLocalTime(hhmm, '15:30'), false);
+  assert.equal(isAfterOrEqualLocalTime(hhmm, '20:00'), false);
+  assert.equal(isAfterOrEqualLocalTime(hhmm, '21:00'), false);
+  assert.equal(isAfterOrEqualLocalTime('20:00', '20:00'), true);
+
+  const notifSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/notifications/notificationService.ts'),
+    'utf8'
+  );
+  const authSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/auth/authService.ts'),
+    'utf8'
+  );
+  assert.doesNotMatch(notifSrc, /runTransaction/);
+  assert.doesNotMatch(authSrc, /runTransaction/);
+  assert.match(notifSrc, /getDocFromServer/);
+  assert.match(notifSrc, /isFirestoreOfflineOrUnavailable/);
+
+  const rules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+  assert.match(rules, /match \/reminderDeliveries\/\{deliveryId\}[\s\S]*resource\.data\.userId == request\.auth\.uid \|\| isAdmin\(\)/);
+});
+
+runTest('Résilience Firestore : détection offline/unavailable, long-polling forcé et cache persistant', () => {
+  assert.equal(isFirestoreOfflineOrUnavailable({ code: 'unavailable', message: 'The operation could not be completed' }), true);
+  assert.equal(isFirestoreOfflineOrUnavailable(new Error('Could not reach Cloud Firestore backend')), true);
+  assert.equal(isFirestoreOfflineOrUnavailable({ code: 'auth/network-request-failed' }), true);
+  assert.equal(isFirestoreOfflineOrUnavailable({ code: 'permission-denied', message: 'Missing or insufficient permissions.' }), false);
+
+  const cfgSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/services/firebase/config.ts'), 'utf8');
+  assert.match(cfgSrc, /auth\/network-request-failed/);
+  assert.match(cfgSrc, /experimentalForceLongPolling:\s*true/);
+  assert.match(cfgSrc, /persistentLocalCache/);
+  assert.match(cfgSrc, /memoryLocalCache/);
+  assert.match(cfgSrc, /getDocFromServer\(doc\(db,\s*'test',\s*'connection'\)\)/);
+  assert.doesNotMatch(cfgSrc, /experimentalAutoDetectLongPolling:\s*true/);
+
+  const authCtxSrc = fs.readFileSync(path.resolve(process.cwd(), 'src/context/AuthContext.tsx'), 'utf8');
+  assert.match(authCtxSrc, /window\.addEventListener\('online',/);
+
+  const notifSrc = fs.readFileSync(
+    path.resolve(process.cwd(), 'src/services/notifications/notificationService.ts'),
+    'utf8'
+  );
+  assert.match(notifSrc, /fetchDeliverySnapsChunked/);
 });
 
 console.log(`\nRésultat : ${passed} réussi(s), ${failed} échoué(s)\n`);

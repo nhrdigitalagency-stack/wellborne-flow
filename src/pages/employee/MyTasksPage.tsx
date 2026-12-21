@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Building2, Columns3, LayoutGrid, List, Plus, Tag } from 'lucide-react';
+import { Building2, Check, Columns3, LayoutGrid, List, Plus, Tag } from 'lucide-react';
 import { CombinedTaskFilterBar } from '../../components/tasks/CombinedTaskFilterBar';
 import { LabelManagerModal, TaskLabelInlineList } from '../../components/tasks/TaskLabels';
 import {
@@ -12,8 +12,11 @@ import {
   TableSkeleton,
   ValidationProgressBadge,
 } from '../../components/ui/Primitives';
+import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { useWorkspace } from '../../context/WorkspaceContext';
-import type { TaskPriority, TaskStatus } from '../../types';
+import { acceptAssignedTask } from '../../services/tasks/taskService';
+import type { Task, TaskPriority, TaskStatus } from '../../types';
 import { formatDateFR, getTodayDoualaISO, isTaskOverdue } from '../../utils/dateUtils';
 import {
   CombinedTaskFilterState,
@@ -28,6 +31,8 @@ type ViewMode = 'table' | 'cards' | 'kanban';
 const PAGE_SIZE = 12;
 
 export function MyTasksPage() {
+  const { profile } = useAuth();
+  const { showToast } = useToast();
   const {
     myTasks,
     clients,
@@ -38,6 +43,7 @@ export function MyTasksPage() {
     globalSearchQuery,
     setGlobalSearchQuery,
   } = useWorkspace();
+  const [acceptingId, setAcceptingId] = useState<string | null>(null);
   const [searchParams] = useSearchParams();
   const initialStatus = searchParams.get('statut') || 'all';
   const initialPriority = searchParams.get('priorite') || 'all';
@@ -97,6 +103,19 @@ export function MyTasksPage() {
   const handleResetFilters = () => {
     setFilters(DEFAULT_FILTER_STATE);
     setPage(1);
+  };
+
+  const handleQuickAccept = async (task: Task) => {
+    if (!profile) return;
+    setAcceptingId(task.id);
+    try {
+      await acceptAssignedTask(profile, task);
+      showToast(`Tâche « ${task.title} » acceptée.`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Erreur lors de l’acceptation', 'error');
+    } finally {
+      setAcceptingId(null);
+    }
   };
 
   const totalPages = Math.max(1, Math.ceil(filteredTasks.length / PAGE_SIZE));
@@ -331,13 +350,32 @@ export function MyTasksPage() {
                       <td className="py-3.5 px-4 w-36">
                         <ProgressBar value={task.progress} overdue={overdue} />
                       </td>
-                      <td className="py-3.5 px-4 text-right">
-                        <Link
-                          to={`/taches/${task.id}`}
-                          className="text-xs font-semibold text-[#3578C8] dark:text-blue-400 hover:underline whitespace-nowrap"
-                        >
-                          Détails
-                        </Link>
+                      <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                        <div className="inline-flex items-center gap-2">
+                          {profile &&
+                            task.source !== 'mission' &&
+                            task.createdBy !== task.ownerId &&
+                            task.ownerId === profile.uid &&
+                            !['completed', 'cancelled'].includes(task.status) &&
+                            (task.acceptanceStatus === 'pending' ||
+                              (!task.acceptanceStatus && task.status === 'todo')) && (
+                              <button
+                                type="button"
+                                disabled={acceptingId === task.id}
+                                onClick={() => void handleQuickAccept(task)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#16A36A] text-white rounded-md hover:bg-[#138a59] cursor-pointer disabled:opacity-50"
+                              >
+                                <Check className="w-3 h-3" />
+                                {acceptingId === task.id ? '…' : 'Accepter'}
+                              </button>
+                            )}
+                          <Link
+                            to={`/taches/${task.id}`}
+                            className="text-xs font-semibold text-[#3578C8] dark:text-blue-400 hover:underline whitespace-nowrap"
+                          >
+                            Détails
+                          </Link>
+                        </div>
                       </td>
                     </tr>
                   );

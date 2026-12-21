@@ -175,6 +175,7 @@ service cloud.firestore {
         'priority', 'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
         'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'attachments',
         'firstValidatedBy', 'firstValidatedByName', 'firstValidatedAt', 'submissionNote',
+        'acceptanceStatus', 'acceptedAt', 'rejectedAt', 'rejectionReason',
         'secondValidatedBy', 'secondValidatedByName', 'secondValidatedAt', 'reviewComment',
         'paymentStatus', 'archivedAt', 'settledAt', 'settledBy',
         'createdAt', 'updatedAt'
@@ -211,6 +212,10 @@ service cloud.firestore {
       isValidOptionalString(data, 'firstValidatedByName', 160) &&
       isValidOptionalTimestamp(data, 'firstValidatedAt') &&
       isValidOptionalString(data, 'submissionNote', 2000) &&
+      (!('acceptanceStatus' in data) || data.acceptanceStatus == null || data.acceptanceStatus in ['pending', 'accepted', 'rejected']) &&
+      isValidOptionalTimestamp(data, 'acceptedAt') &&
+      isValidOptionalTimestamp(data, 'rejectedAt') &&
+      isValidOptionalString(data, 'rejectionReason', 1000) &&
       isValidOptionalString(data, 'secondValidatedBy', 128) &&
       isValidOptionalString(data, 'secondValidatedByName', 160) &&
       isValidOptionalTimestamp(data, 'secondValidatedAt') &&
@@ -333,7 +338,7 @@ service cloud.firestore {
       isValidId(data.recipientId) &&
       data.type in [
         'mission_assigned', 'mission_accepted', 'mission_rejected',
-        'task_assigned', 'task_due_soon', 'task_overdue', 'comment_added',
+        'task_assigned', 'task_accepted', 'task_rejected', 'task_due_soon', 'task_overdue', 'comment_added',
         'work_submitted', 'work_approved', 'changes_requested',
         'daily_reminder', 'daily_checkin_15h30', 'daily_tomorrow_plan_20h', 'account_activated',
         'task_first_validated', 'task_final_validated',
@@ -663,12 +668,15 @@ service cloud.firestore {
             )
           ) ||
           (incoming().source == 'mission' &&
-            incoming().ownerId == request.auth.uid &&
             'missionId' in incoming() && incoming().missionId is string &&
             'assignmentId' in incoming() && incoming().assignmentId is string &&
             exists(/databases/$(database)/documents/missions/$(incoming().missionId)) &&
             exists(/databases/$(database)/documents/missionAssignments/$(incoming().assignmentId)) &&
-            get(/databases/$(database)/documents/missionAssignments/$(incoming().assignmentId)).data.employeeId == request.auth.uid)
+            (
+              incoming().ownerId == request.auth.uid ||
+              isManager() ||
+              get(/databases/$(database)/documents/missionAssignments/$(incoming().assignmentId)).data.employeeId == request.auth.uid
+            ))
         );
 
       allow update: if isVerified() && isValidId(taskId) && isValidTask(incoming()) &&
@@ -693,6 +701,7 @@ service cloud.firestore {
               'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
               'subtaskCount', 'completedSubtaskCount', 'completedAt', 'deletedAt', 'attachments',
               'firstValidatedBy', 'firstValidatedByName', 'firstValidatedAt', 'submissionNote',
+              'acceptanceStatus', 'acceptedAt', 'rejectedAt', 'rejectionReason',
               'secondValidatedBy', 'secondValidatedByName', 'secondValidatedAt', 'reviewComment',
               'paymentStatus', 'archivedAt', 'settledAt', 'settledBy', 'updatedAt'
             ])) ||
@@ -717,6 +726,7 @@ service cloud.firestore {
               'title', 'description', 'startAt', 'plannedDate', 'dueAt', 'priority',
               'category', 'labelIds', 'status', 'publicationStatus', 'progressMode', 'progress',
               'subtaskCount', 'completedSubtaskCount', 'deletedAt', 'attachments',
+              'acceptanceStatus', 'acceptedAt', 'rejectedAt', 'rejectionReason',
               'firstValidatedBy', 'firstValidatedByName', 'firstValidatedAt', 'submissionNote', 'updatedAt'
             ])) ||
           // Owner executing or 1st-validating active mission task (STRICTLY CANNOT self-complete/archive)
@@ -1044,7 +1054,7 @@ service cloud.firestore {
     // =========================================================================
     match /reminderDeliveries/{deliveryId} {
       allow get: if isVerified() && isValidId(deliveryId) && (resource == null || existing().userId == request.auth.uid || isAdmin());
-      allow list: if isVerified() && (resource.data.userId == request.auth.uid || isBootstrapAdmin());
+      allow list: if isVerified() && (resource.data.userId == request.auth.uid || isAdmin());
 
       allow create: if isVerified() && isValidId(deliveryId) && isValidReminderDelivery(incoming()) &&
         incoming().sentAt == request.time &&
